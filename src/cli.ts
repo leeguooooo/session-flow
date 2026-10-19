@@ -80,7 +80,7 @@ sflow config show|set|clear           inspect or change role/model/parameter def
 sflow doctor [workflow.json] [--json] check tmux, ocs, agent CLIs and their sign-in (no model calls)
 sflow init <preset> --task "…"       write a workflow for a common shape (review, implement-review,
                                      plan-implement-review, fan-out); run "sflow init" to list them
-sflow validate <workflow.json>       validate without starting agents
+sflow validate <workflow.json> [--summary] validate without starting agents; default: full JSON
 sflow run <workflow.json> [--progress text|json|none]
                                      create workers and drive the workflow; progress on stderr,
                                      typed numbers answer a worker's trust/approval prompt
@@ -184,10 +184,18 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     print(await workerReport(transport, JSON.parse(arg === "--file" ? readFileSync(rest[0], "utf8") : rest[0] === "-" ? readFileSync(0, "utf8") : rest[0]))); return;
   }
   if (cmd === "validate" || cmd === "run") {
+    const summary = cmd === "validate" && rest.length === 1 && rest[0] === "--summary";
+    if (summary) rest.splice(0, 1);
     const mode = cmd === "run" ? progressMode(rest) : "none";
-    if (!arg || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none]" : ""}`);
+    if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none]" : " [--summary]"}`);
     const file = resolve(arg), workflow = parseWorkflow(JSON.parse(readFileSync(file, "utf8")), dirname(file));
-    if (cmd === "validate") { for (const line of describe(workflow)) console.error(line); print({ valid: true, workflow }); return; }
+    if (cmd === "validate") {
+      if (summary) {
+        console.log(describe(workflow, { summary: true }).join("\n"));
+        console.log("Summary only; omit --summary for full workflow JSON and exact arguments.");
+      } else { for (const line of describe(workflow)) console.error(line); print({ valid: true, workflow }); }
+      return;
+    }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
     await preflight(requiredTools(runtime.binary, transport.binary, workflow.steps.filter(s => !s.host).map(s => s.agent)));
     const hosts = freezeHosts(workflow); await hostPreflight(workflow, hosts);

@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { createHash } from "node:crypto";
 import { menuKeys, parseMenu, type Menu } from "./prompt";
 import type { Run, Workflow } from "./types";
 import type { Menu as _Menu } from "./prompt";
@@ -10,12 +11,28 @@ const QUIET_MS = 120_000;
 function since(ms: number) { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`; }
 
 // The plan as the driver understood it, before anything starts.
-export function describe(workflow: Workflow): string[] {
+export function commandPreview(argv: readonly string[]): string {
+  const text = argv.join(" ").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, c => {
+    if (c === "\n") return "\\n";
+    if (c === "\r") return "\\r";
+    if (c === "\t") return "\\t";
+    return `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  });
+  const characters = Array.from(text);
+  if (characters.length <= 160) return text;
+  const hash = createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+  return `${characters.slice(0, 160).join("")}… [argv sha256 ${hash}]`;
+}
+
+export function describe(workflow: Workflow, options: { summary?: boolean } = {}): string[] {
   const lines = [`workflow ${workflow.name}: ${workflow.steps.length} step(s), up to ${workflow.concurrency} at a time`];
   for (const s of workflow.steps) {
     if (s.agent === "command") {
-      lines.push(`  ${s.id}: command \`${s.command!.join(" ")}\` on ${s.host ? `host ${s.host.join(" or ")}` : "this machine"}, reading a frozen copy of ${s.workspace ? `${s.workspace}'s worktree` : s.cwd}` +
-        `${s.dependsOn.length ? `, after ${s.dependsOn.join(", ")}` : ""}${s.artifacts?.length ? `, brings back ${s.artifacts.join(", ")}` : ""}` +
+      const input = s.input === "none" ? `in a new empty private directory (no files copied; not a sandbox), workflow context ${s.cwd}`
+        : `reading a frozen copy of ${s.workspace ? `${s.workspace}'s worktree` : s.cwd}`;
+      const artifacts = s.artifacts?.length ? options.summary ? `, brings back ${s.artifacts.length} artifact path(s)` : `, brings back ${s.artifacts.join(", ")}` : "";
+      lines.push(`  ${s.id}: command \`${options.summary ? commandPreview(s.command!) : s.command!.join(" ")}\` on ${s.host ? `host ${s.host.join(" or ")}` : "this machine"}, ${input}` +
+        `${s.dependsOn.length ? `, after ${s.dependsOn.join(", ")}` : ""}${artifacts}` +
         `${s.when ? `, only if ${Object.entries(s.when).map(([d, f]) => `${d} ${Object.entries(f).map(([k, v]) => `${k}=${v}`).join(" ")}`).join(" and ")}` : ""}` +
         `${s.allowFailure ? ", a failing exit is passed on as its result" : ""}`);
       continue;

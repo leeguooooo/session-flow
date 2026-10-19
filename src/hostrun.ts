@@ -462,8 +462,16 @@ export class HostRouter implements SessionRuntime {
       if (!safeRelative(a.path)) { problems.push(`${a.path}: unsafe path`); continue; }
       const local = join(dir, "artifacts", a.path);
       mkdirSync(dirname(local), { recursive: true, mode: 0o700 });
-      try { await link.fetch("job-file", { jobId: job.id, kind: "artifact", path: a.path }, local); }
-      catch (e) { problems.push(`${a.path}: ${(e as Error).message}`); continue; }
+      let reusable = false;
+      try {
+        const prior = lstatSync(local);
+        reusable = prior.isFile() && !prior.isSymbolicLink() && prior.size === a.bytes
+          && createHash("sha256").update(readFileSync(local)).digest("hex") === a.sha256;
+      } catch { /* Missing, changed or unreadable evidence must be fetched again. */ }
+      if (!reusable) {
+        try { await link.fetch("job-file", { jobId: job.id, kind: "artifact", path: a.path }, local); }
+        catch (e) { problems.push(`${a.path}: ${(e as Error).message}`); continue; }
+      }
       const body = readFileSync(local);
       if (body.length !== a.bytes) { problems.push(`${a.path}: size mismatch after transfer`); continue; }
       const sha = createHash("sha256").update(body).digest("hex");

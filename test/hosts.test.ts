@@ -1,5 +1,5 @@
 import { test, expect, afterEach, beforeEach } from "bun:test";
-import { realpathSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, chmodSync, readdirSync, utimesSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, chmodSync, readdirSync, utimesSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1109,4 +1109,19 @@ test("receipt storage failures retain the exited job and recover without a new s
   const stored=JSON.parse(readFileSync(join(run.dir,"run.json"),"utf8"));expect(stored.steps.a.error).toContain("cannot collect exited job");
   rmSync(protocol);const restored=loadRun(run.id),recovered=router();(recovered as any).links.set(`${restored.id}:mini`,fake);await recovered.pollCommand(restored,restored.workflow.steps[0]);
   expect(restored.steps.a.status).toBe("done");expect(restored.steps.a.job!.phase).toBe("collected");expect(restored.steps.a.error).toBeUndefined();
+});
+
+test("collection reuses only verified regular artifacts and refetches changed files or symlinks",async()=>{
+  for(const variant of ["verified","changed","symlink"]){
+    const run=setup([{id:"a",agent:"command",host:"mini",command:["true"],artifacts:["out.txt"]}],{mini:host("mini")});
+    Object.assign(run.steps.a,{status:"running",host:"mini",startedAt:Date.now(),job:{id:`${run.id}-a`,phase:"exited",commit:"c1",tree:"t1",cwd:"."}});
+    const target=join(run.dir,"a","artifacts","out.txt");mkdirSync(join(run.dir,"a","artifacts"),{recursive:true});
+    const outside=join(base,"owned-outside-"+variant);writeFileSync(outside,"ok");
+    if(variant==="symlink")symlinkSync(outside,target);else writeFileSync(target,variant==="changed"?"no":"ok");
+    let artifactFetches=0;
+    const fake={name:"mini",gitUrl:()=>"",gitEnv:()=>({}),call:async()=>({state:"exited",exit:{code:0,finishedAt:1},spec:{commit:"c1",tree:"t1",argv:["true"],artifacts:["out.txt"]},artifacts:{files:[{path:"out.txt",sha256:createHash("sha256").update("ok").digest("hex"),bytes:2}],missing:[]}}),
+      fetch:async(_op:string,input:any,path:string)=>{if(input.kind==="artifact")artifactFetches++;writeFileSync(path+".incoming",input.kind==="log"?"complete":"ok");renameSync(path+".incoming",path);}};
+    const rt=router();(rt as any).links.set(`${run.id}:mini`,fake);await rt.pollCommand(run,run.workflow.steps[0]);
+    expect(run.steps.a.status).toBe("done");expect(artifactFetches).toBe(variant==="verified"?0:1);expect(readFileSync(target,"utf8")).toBe("ok");expect(readFileSync(outside,"utf8")).toBe("ok");
+  }
 });

@@ -249,7 +249,8 @@ than this support may reject a large receipt; the remote protocol stays unchange
 A receipt-storage exception leaves the journal at `exited`, persists a collection
 error and stops the driver. `resume` collects the same job again; it never starts
 its command again. An already-written immutable receipt is reusable after a crash
-before the journal update. Artifact hash or size mismatches still block success.
+before the journal update. Already-downloaded regular artifacts are reused only after matching the host manifest's size and SHA-256; changed, unreadable or symlink files are fetched again and verified before receipt completion. Artifact hash or size mismatches still block success.
+`when` / `expect` paths traverse object fields only, not array indexes or `length`. Gate on declared scalar fields (for example `details.exitCode`) and inspect the full artifact index separately.
 
 The receipt is evidence of what the command printed and returned; downstream
 review still decides what it means. A timeout or cancellation kills only the

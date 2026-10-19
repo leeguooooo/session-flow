@@ -169,6 +169,7 @@ use references, and wide fan-in uses one manifest. A reviewer must inspect full
 results and artifacts before reaching a conclusion. `status` prints summaries;
 `result` reads one complete verified report on demand. Driver-generated command receipts can
 retain large artifact indexes (up to 64 MiB) in those files; agent report limits stay unchanged.
+When a large command result starts with its exact workflow argv, the dependency reference summary shows the recorded host/exit outcome first and adds the workflow argv hash. The complete original receipt remains in its verified result file; small results and unrecognized legacy summaries keep their existing form.
 Receipt reads verify hash and byte count. If saving a command receipt fails, the exited job
 remains recoverable with `resume`, without repeating its command. `when` / `expect` paths
 address object fields; array indexes and array `length` are not traversed.

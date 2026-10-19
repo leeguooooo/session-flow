@@ -168,7 +168,7 @@ before anything started) the step stays `pending` with `waiting for a host: <rea
 and records `hostWaitSince`. Such a step can still start, so the run keeps running and
 placement is tried again on later ticks. The wait is bounded by the step's own
 `timeoutSeconds`, counted from the first refusal; past it the step is `blocked` with the
-last reasons. Once a host takes it, `hostWaitSince` is cleared. When every candidate is
+last reasons. Once a host takes it, `hostWaitSince` and the stale placement error are cleared after a positive start/adoption result; new uncertain or failed outcomes keep their diagnostics. When every candidate is
 unusable for good (no such tool, wrong protocol, unreachable), the step is blocked at once,
 as before.
 

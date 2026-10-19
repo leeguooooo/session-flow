@@ -156,6 +156,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       // A command job left mid-start is asked again by its job id; the host never starts it twice.
       if (s.status === "launching" && s.job && s.job.phase !== "placing" && runtime.startCommand) {
         const r = await runtime.startCommand(run, step);
+        if ("ok" in r) { delete s.error; delete s.hostWaitSince; }
         if ("error" in r && s.status === "launching") { s.status = "blocked"; s.error = r.error; }
         saveRun(run);
       }
@@ -217,7 +218,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       try { r = await runtime.startCommand(run, step); } catch (e) { r = { error: (e as Error).message }; }
       if ("wait" in r) { delete s.startedAt; hostWait(s, step, r.wait); }
       else if ("error" in r && s.status === "launching") { s.status = "blocked"; s.error = r.error; delete s.hostWaitSince; }
-      else delete s.hostWaitSince;
+      else { delete s.hostWaitSince; if ("ok" in r) delete s.error; }
       saveRun(run); continue;
     }
     const group = prefixGroup(step);

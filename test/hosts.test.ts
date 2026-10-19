@@ -654,6 +654,7 @@ test("a busy host keeps the run going; the step waits up to its timeout, then is
   await tick(run, rt, new NoTransport());
   expect(run.steps.build.status).toBe("running");
   expect(run.steps.build.hostWaitSince).toBeUndefined();
+  expect(run.steps.build.error).toBeUndefined();
   // Waiting longer than the step's timeout ends it, with the last reason.
   const late = setup([{ id: "build", agent: "command", host: "mini", command: ["true"], timeoutSeconds: 60 }], { mini: host("mini") });
   const busy: SessionRuntime = { async create() {}, async exists() { return false; }, async stop() {}, async startCommand() { return { wait: "mini is busy (load 9.1 per core)" }; } };
@@ -1011,4 +1012,41 @@ test("doctor defers command lookup on an older protocol-3 host instead of reject
     expect(checks.find(c => c.name === "probe command")).toMatchObject({ level: "skip", detail: expect.stringContaining("sflow hosts upgrade mini") });
     expect(lookups).toBe(0);
   } finally { SshLink.prototype.call = original; }
+});
+
+test("successful command adoption clears stale placement diagnostics", async () => {
+  const run = setup([{ id: "build", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });
+  Object.assign(run.steps.build, { status: "launching", job: { id: "owned-job", phase: "starting" },
+    hostWaitSince: Date.now() - 100, error: "waiting for a host: mini is busy" });
+  let starts = 0;
+  const rt: SessionRuntime = {
+    async create() {}, async exists() { return false; }, async stop() {}, async pollCommand() {},
+    async startCommand(r: Run) { starts++; r.steps.build.status = "running"; r.steps.build.job!.phase = "running"; return { ok: true as const }; },
+  };
+  await tick(run, rt, new NoTransport());
+  expect(starts).toBe(1);
+  expect(run.steps.build.status).toBe("running");
+  expect(run.steps.build.error).toBeUndefined();
+  expect(run.steps.build.hostWaitSince).toBeUndefined();
+});
+
+test("new uncertain command errors survive placement cleanup and are not resent", async () => {
+  for (const recovering of [false, true]) {
+    const run = setup([{ id: "build", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });
+    Object.assign(run.steps.build, { hostWaitSince: Date.now() - 100, error: "waiting for a host: mini is busy" });
+    if (recovering) Object.assign(run.steps.build, { status: "launching", job: { id: "owned-job", phase: "starting" } });
+    let starts = 0;
+    const rt: SessionRuntime = {
+      async create() {}, async exists() { return false; }, async stop() {}, async pollCommand() {},
+      async startCommand(r: Run) {
+        starts++; Object.assign(r.steps.build, { status: "uncertain", uncertainty: "launch", error: "owned launch outcome unknown" });
+        return { error: "owned launch outcome unknown" };
+      },
+    };
+    await tick(run, rt, new NoTransport());
+    await tick(run, rt, new NoTransport());
+    expect(starts).toBe(1);
+    expect(run.steps.build.status).toBe("uncertain");
+    expect(run.steps.build.error).toBe("owned launch outcome unknown");
+  }
 });

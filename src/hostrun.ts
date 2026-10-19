@@ -7,7 +7,7 @@ import { saveRun } from "./store";
 import { sessionRoot, workspaceRoot } from "./config";
 import { candidates, LocalLink, SshLink, unfit, type Hello, type Link } from "./hosts";
 import { freeze, push, type Frozen } from "./gitsync";
-import { resolveResult, resultFile, storeResult } from "./results";
+import { resolveResult, resultFile, storeCommandResult } from "./results";
 import { field, parseBody } from "./engine";
 import { safeRelative } from "./remote";
 import type { Menu } from "./prompt";
@@ -426,7 +426,14 @@ export class HostRouter implements SessionRuntime {
       return;
     }
     job.phase = "exited"; saveRun(run);
-    await this.collect(run, step, link, st);
+    try { await this.collect(run, step, link, st); }
+    catch (e) {
+      // The command has already exited. Preserve the same journal for explicit recovery;
+      // a receipt write failure must never lead to a second command invocation.
+      s.error = `cannot collect exited job ${job.id} on ${s.host}: ${(e as Error).message}; resume to collect without rerunning the command`;
+      saveRun(run);
+      throw new Error(s.error);
+    }
   }
   private async collect(run: Run, step: Step, link: Link, st: any) {
     const s = run.steps[step.id], job = s.job!, dir = join(run.dir, step.id);
@@ -457,7 +464,9 @@ export class HostRouter implements SessionRuntime {
       mkdirSync(dirname(local), { recursive: true, mode: 0o700 });
       try { await link.fetch("job-file", { jobId: job.id, kind: "artifact", path: a.path }, local); }
       catch (e) { problems.push(`${a.path}: ${(e as Error).message}`); continue; }
-      const sha = createHash("sha256").update(readFileSync(local)).digest("hex");
+      const body = readFileSync(local);
+      if (body.length !== a.bytes) { problems.push(`${a.path}: size mismatch after transfer`); continue; }
+      const sha = createHash("sha256").update(body).digest("hex");
       if (sha !== a.sha256) { problems.push(`${a.path}: hash mismatch after transfer`); continue; }
       artifacts.push({ path: local, sha256: sha, bytes: a.bytes });
     }
@@ -485,7 +494,7 @@ export class HostRouter implements SessionRuntime {
     // The same acceptance gate as an agent's done report.
     const miss = status === "done" && step.expect ? Object.entries(step.expect).find(([path, value]) => field(receipt, path) !== value) : undefined;
     if (miss) { status = "blocked"; error = `reported ${miss[0]} = ${JSON.stringify(field(receipt, miss[0]) ?? null)}, expected ${JSON.stringify(miss[1])}; over to you`; }
-    s.result = storeResult(run, step.id, { ...receipt, status: receipt.status });
+    s.result = storeCommandResult(run, step.id, { ...receipt, status: receipt.status });
     s.status = status;
     if (error) s.error = error; else delete s.error;
     s.finishedAt = exit.finishedAt ?? Date.now(); s.lifecycle = "closed"; job.phase = "collected"; job.receipt = { status, exitCode: exit.code ?? null };

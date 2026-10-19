@@ -238,6 +238,19 @@ A command step is a job with a durable journal:
    arch, exit code or signal, times, log and artifact hashes. Exit 0 is `done`,
    anything else `failed`; a hash mismatch or missing artifact is `blocked`.
 
+Command receipts may contain up to 64 MiB of driver-generated evidence metadata,
+kept in the same immutable, content-addressed result files. The run and dependency
+messages still carry only their bounded references. Agent reports retain their
+64 KiB input / 128 KiB formatted-file limits; the larger read limit is selected
+only from the frozen command-step kind, never from a result's own claim. Hash,
+byte count, step binding and regular-file checks remain in force. A driver older
+than this support may reject a large receipt; the remote protocol stays unchanged.
+
+A receipt-storage exception leaves the journal at `exited`, persists a collection
+error and stops the driver. `resume` collects the same job again; it never starts
+its command again. An already-written immutable receipt is reusable after a crash
+before the journal update. Artifact hash or size mismatches still block success.
+
 The receipt is evidence of what the command printed and returned; downstream
 review still decides what it means. A timeout or cancellation kills only the
 job's process group; when the host cannot be reached the cancellation is

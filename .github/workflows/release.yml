@@ -1,3 +1,4 @@
+# Forks (repository owner other than leeguooooo) always run on GitHub-hosted runners: the build Mac is not theirs.
 name: Release binaries
 # Runners: the self-hosted `build` Mac by default; set the repository variable USE_HOSTED_RUNNERS=true
 # to go back to GitHub-hosted runners.
@@ -12,7 +13,7 @@ jobs:
     strategy:
       matrix:
         # bun cross-compiles, so the build Mac produces the linux tarballs too.
-        include: ${{ fromJSON(vars.USE_HOSTED_RUNNERS == 'true' && '[{"os":"darwin","runner":"macos-15"},{"os":"linux","runner":"ubuntu-latest"}]' || '[{"os":"darwin","runner":"build"},{"os":"linux","runner":"build"}]') }}
+        include: ${{ fromJSON((vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && '[{"os":"darwin","runner":"macos-15"},{"os":"linux","runner":"ubuntu-latest"}]' || '[{"os":"darwin","runner":"build"},{"os":"linux","runner":"build"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -40,28 +41,28 @@ jobs:
           done
       # Self-hosted: hand the tarballs to publish through a local folder (no artifact storage).
       - name: Hand off locally (self-hosted)
-        if: ${{ vars.USE_HOSTED_RUNNERS != 'true' }}
+        if: ${{ (vars.USE_HOSTED_RUNNERS != 'true' && github.repository_owner == 'leeguooooo') }}
         run: |
           d="$HOME/.ci-artifacts/session-flow/$GITHUB_RUN_ID"
           mkdir -p "$d" && cp sflow-*.tar.gz sflow-*.tar.gz.sha256 "$d/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ vars.USE_HOSTED_RUNNERS == 'true' }}
+        if: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') }}
         with:
           name: sflow-${{ matrix.os }}
           path: sflow-*.tar.gz*
   publish:
     needs: build
-    runs-on: ${{ vars.USE_HOSTED_RUNNERS == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
+    runs-on: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
     steps:
       - name: Take the local hand-off (self-hosted)
-        if: ${{ vars.USE_HOSTED_RUNNERS != 'true' }}
+        if: ${{ (vars.USE_HOSTED_RUNNERS != 'true' && github.repository_owner == 'leeguooooo') }}
         run: |
           d="$HOME/.ci-artifacts/session-flow/$GITHUB_RUN_ID"
           rm -rf release && mkdir -p release
           cp "$d"/sflow-*.tar.gz "$d"/sflow-*.tar.gz.sha256 release/
           rm -rf "$d"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ vars.USE_HOSTED_RUNNERS == 'true' }}
+        if: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') }}
         with:
           merge-multiple: true
           path: release

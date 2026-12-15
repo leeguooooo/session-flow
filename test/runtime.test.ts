@@ -28,7 +28,7 @@ tmuxTest("real tmux sessions forward model safely and isolate per-worker context
   const bin = join(root, "bin"), project = join(root, "project"); mkdirSync(bin); mkdirSync(project);
   process.env.SFLOW_HOME = join(root, "state"); process.env.PATH = bin + ":" + oldPath;
   const fake = join(bin, "codex");
-  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$@" > "argv-$$.txt"\nwhile :; do sleep 1; done\n'); chmodSync(fake, 0o700);
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$@" > "argv-$$.tmp" && mv "argv-$$.tmp" "argv-$$.txt"\nwhile :; do sleep 1; done\n'); chmodSync(fake, 0o700);
   const run = createRun(parseWorkflow({ version: 1, name: "native-test", steps: ["first", "second"].map(id => ({ id, agent: "codex", model: "model;$(touch should-not-exist)", cwd: project, prompt: "test" })) }, root));
   cleanup.push(join(run.socket, ".."));
   const rt = new TmuxRuntime(["/bin/true"]);
@@ -58,7 +58,7 @@ tmuxTest("pi and agy start their native TUIs with the step's model and policy", 
   const root = mkdtempSync(join(tmpdir(), "sf-runtime-")); cleanup.push(root);
   const bin = join(root, "bin"), project = join(root, "project"); mkdirSync(bin); mkdirSync(project);
   process.env.SFLOW_HOME = join(root, "state"); process.env.PATH = bin + ":" + oldPath;
-  for (const name of ["pi", "agy"]) { writeFileSync(join(bin, name), '#!/bin/sh\nprintf "%s\\n" "$@" > "argv-$$.txt"\nwhile :; do sleep 1; done\n'); chmodSync(join(bin, name), 0o700); }
+  for (const name of ["pi", "agy"]) { writeFileSync(join(bin, name), '#!/bin/sh\nprintf "%s\\n" "$@" > "argv-$$.tmp" && mv "argv-$$.tmp" "argv-$$.txt"\nwhile :; do sleep 1; done\n'); chmodSync(join(bin, name), 0o700); }
   const run = createRun(parseWorkflow({ version: 1, name: "native-test", steps: [
     { id: "p", agent: "pi", model: "provider/model", cwd: project, prompt: "test" },
     { id: "a", agent: "agy", model: "flash", cwd: project, prompt: "test" }] }, root));

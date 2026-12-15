@@ -17,8 +17,10 @@ assignment instead of this skill. Never start a new run from inside a worker.
 ## Setup
 
 ```sh
-sflow version || curl -fsSL https://raw.githubusercontent.com/leeguooooo/session-flow/main/install.sh | sh
+sflow version || use install sflow@0.8.1
 ```
+
+Without the use manager, download a matching archive from [GitHub Releases](https://github.com/leeguooooo/session-flow/releases), verify the SHA-256 sidecar, and put the binary on PATH.
 
 `sflow run` needs tmux, OCS 0.8.0+ and the CLIs of the agents the workflow
 names. `sflow doctor [workflow.json]` checks them, plus Claude/Codex sign-in
@@ -190,7 +192,7 @@ changing anything: `sflow upgrade --check`. The user may also just say
 
 If the skill came from somewhere `upgrade` can't refresh:
 - Claude Code plugin: `claude plugin update sflow@leeguooooo-plugins`
-- Whole family: `curl -fsSL https://raw.githubusercontent.com/leeguooooo/plugins/main/upgrade-use-family.sh | sh`
+- Whole family: `use update` (with the use manager installed)
 
 ## Opt-in checkout writes and worker reuse
 

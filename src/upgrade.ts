@@ -50,9 +50,11 @@ async function fetchLatestPage(url: string, timeoutMs: number): Promise<{ versio
 async function fetchLatestApi(env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ version: string } | { error: string }> {
   const url = env.SFLOW_UPGRADE_LATEST_URL || `https://api.github.com/repos/${REPO}/releases/latest`;
   const headers: Record<string, string> = { "user-agent": "sflow-upgrade", accept: "application/vnd.github+json" };
-  if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  const token = env.GH_TOKEN || env.GITHUB_TOKEN;
   try {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    let response = await fetch(url, { headers: token ? { ...headers, authorization: `Bearer ${token}` } : headers, signal: AbortSignal.timeout(timeoutMs) });
+    // A stale or under-scoped token must not break the check: retry once anonymously.
+    if (token && (response.status === 401 || response.status === 403)) response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) return { error: `HTTP ${response.status}` };
     const tag = ((await response.json()) as { tag_name?: unknown }).tag_name;
     if (typeof tag !== "string" || !parseVersion(tag)) return { error: `unexpected release tag ${JSON.stringify(tag)}` };

@@ -16,10 +16,23 @@ test("versions compare numerically", () => {
   expect(newer("junk", "0.1.6")).toBe(false);
 });
 
-test("latest release lookup never throws and honours GITHUB_TOKEN", async () => {
+test("latest release lookup never throws and honours GH_TOKEN / GITHUB_TOKEN", async () => {
   tag = "v0.2.0"; status = 200;
   expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: url, GITHUB_TOKEN: "t0k" })).toEqual({ version: "0.2.0" });
   expect(auth).toBe("Bearer t0k");
+  expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: url, GH_TOKEN: "gh0", GITHUB_TOKEN: "t0k" })).toEqual({ version: "0.2.0" });
+  expect(auth).toBe("Bearer gh0");
+  expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: url, GH_TOKEN: "", GITHUB_TOKEN: "t0k" })).toEqual({ version: "0.2.0" });
+  expect(auth).toBe("Bearer t0k");
+  // A rejected token is retried once without it.
+  for (const code of [401, 403]) {
+    const auths: string[] = [];
+    const bad = Bun.serve({ port: 0, fetch(req) { const a = req.headers.get("authorization") ?? ""; auths.push(a); return a ? new Response("bad credentials", { status: code }) : Response.json({ tag_name: "v0.2.1" }); } });
+    try {
+      expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: `http://127.0.0.1:${bad.port}/latest`, GH_TOKEN: "stale" })).toEqual({ version: "0.2.1" });
+      expect(auths).toEqual(["Bearer stale", ""]);
+    } finally { bad.stop(true); }
+  }
   status = 403;
   expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: url })).toEqual({ error: "HTTP 403" });
   status = 200; tag = 7;

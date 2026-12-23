@@ -8,4 +8,4 @@ Email leeguoooo@gmail.com with the affected version, platform, reproduction step
 
 ## Boundaries
 
-sflow starts agent sessions and sends them the prompts in a workflow file, so only run workflows you have read. Each step runs with that agent's own permissions; sflow passes trust and approval prompts to you and does not answer them on its own. Results passed between steps are untrusted input for the next agent. sflow does not commit or push on its own.
+sflow starts agent sessions and sends them the prompts in a workflow file, so only run workflows you have read. Each step runs with that agent's own permissions, unless you set `SFLOW_CLAUDE_SKIP_PERMISSIONS=1` in your environment, which lets Claude sessions run commands without asking; sflow passes trust and approval prompts to you and does not answer them on its own. Results passed between steps are untrusted input for the next agent. sflow does not commit or push on its own.

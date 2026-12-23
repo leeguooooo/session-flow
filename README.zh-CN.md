@@ -140,6 +140,14 @@ sflow stats <run-id>
 | `pi` | 去掉 `edit` 和 `write` 工具；**bash 仍然可用**（Pi 没有逐个工具的审批） | 无 | 该 Pi 会话（`pi-<session id>`），需要装 OCS 的 Pi 扩展（`ocs doctor --fix`） |
 | `agy` | 靠指令加 agy 自己的审批 | 每条命令执行前 agy 都会询问，用 `sflow attach` 处理 | 绑定到这一步（`agy-<run>-<step>`）：OCS 里 agy 没有逐会话身份，它交的结果只靠这一步的权限凭证 |
 
+Claude 执行大多数 shell 命令前都会询问。想让 sflow 在本机打开的 Claude 会话都带上 `--dangerously-skip-permissions`，在自己的环境变量里设置（默认关闭；跑在其他机器上的步骤看那台机器的环境变量）：
+
+```sh
+export SFLOW_CLAUDE_SKIP_PERMISSIONS=1
+```
+
+打开后这些会话执行命令不再询问，只读步骤也一样。这时“只读”只是写在指令里的要求，shell 命令照样能改文件。只在信任的工作流和仓库里用。打开时 `sflow run` 会打印一行提示。
+
 Session Flow 把 agy 作为自己管理的交互式 TUI 启动。这和 OCS 可选的 `ocs agy start` 接收器是两回事：后者用无界面运行服务 `ocs dm agy`，两边不共享对话。Hermes 不支持作为 worker。
 
 ## 减少通信量和重复上下文

@@ -146,6 +146,14 @@ The synthetic [examples/smoke.json](examples/smoke.json) exercises Claude planni
 | `pi` | `edit` and `write` tools removed; **bash stays available** (Pi has no per-tool approvals) | none | the Pi session (`pi-<session id>`), which needs the OCS Pi extension (`ocs doctor --fix`) |
 | `agy` | instruction plus agy's approvals | agy asks before each command; answer with `sflow attach` | bound to the step (`agy-<run>-<step>`): agy has no per-session identity in OCS, so its report rests on the step's capability alone |
 
+Claude asks before most shell commands. To start every Claude session sflow opens on this machine with `--dangerously-skip-permissions` instead, set it in your own environment (off by default; steps on other hosts follow that host's environment):
+
+```sh
+export SFLOW_CLAUDE_SKIP_PERMISSIONS=1
+```
+
+Those sessions then run any command without asking, in read-only steps too. Read-only is then an instruction, not a limit: a shell command can still change files. Use it only with workflows and repositories you trust. `sflow run` prints a line when it is on.
+
 Session Flow starts agy as an interactive TUI it owns. This is separate from OCS's optional `ocs agy start` receiver, which serves `ocs dm agy` with headless runs; the two do not share conversations. Hermes is not supported as a worker.
 
 ## Less traffic and repeated context

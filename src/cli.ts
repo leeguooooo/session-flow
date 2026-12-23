@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { parseWorkflow } from "./config";
 import { createRun, loadRun, lockRun, saveRun } from "./store";
 import { OcsTransport } from "./ocs";
-import { TmuxRuntime } from "./runtime";
+import { TmuxRuntime, claudeSkipsPermissions, SKIP_PERMISSIONS_NOTICE } from "./runtime";
 import { drive, reconcile } from "./engine";
 import { workerTask, workerReport, plainReport } from "./worker";
 import { listRuns, filterRuns, renderRuns, resolveRunId } from "./runs";
@@ -63,6 +63,10 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
   try { await drive(run, runtime, transport); } finally { await progress.stop(); await tabs?.stop(); }
   if (mode === "text") for (const line of renderReview(await reviewRun(run, runtime))) console.error(line);
   else if (mode === "json") console.error(JSON.stringify({ type: "review", ...await reviewRun(run, runtime) }));
+}
+// Checked before a run is created, so a mistyped value never surfaces as a blocked step.
+function noteSkippedPermissions(workflow: ReturnType<typeof parseWorkflow>, mode: string) {
+  if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host)) console.error(SKIP_PERMISSIONS_NOTICE);
 }
 const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "stop"]);
 async function main() {
@@ -178,6 +182,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (!json) for (const line of describePlan(plan)) console.error(line);
     if (dryRun) { print({ dryRun: true, ...plan }); return; }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
+    noteSkippedPermissions(plan.workflow, progress);
     await preflight(requiredTools(runtime.binary, transport.binary, plan.workflow.steps.filter(s => !s.host).map(s => s.agent)));
     const hosts = freezeHosts(plan.workflow); await hostPreflight(plan.workflow, hosts);
     const run = createRun(plan.workflow, plan.origin, hosts); print({ runId: run.id, channel: run.channel, origin: originSummary(plan.origin) });
@@ -206,6 +211,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
       return;
     }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
+    noteSkippedPermissions(workflow, mode);
     await preflight(requiredTools(runtime.binary, transport.binary, workflow.steps.filter(s => !s.host).map(s => s.agent)));
     const hosts = freezeHosts(workflow); await hostPreflight(workflow, hosts);
     const run = createRun(workflow, undefined, hosts); print({ runId: run.id, channel: run.channel });
@@ -352,6 +358,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
           s.status = "starting"; s.promptAt = Date.now(); delete s.error;
         }
       }
+      noteSkippedPermissions(run.workflow, resumeMode);
       run.status = "running"; saveRun(run); await driveWatched(run, resumeMode, resumeView);
     }
   } finally { unlock(); }

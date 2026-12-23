@@ -10,6 +10,19 @@ https://github.com/user-attachments/assets/87ca55f0-c839-41f6-ac16-4725542c7e24
 
 不依赖 orcr、Herdr、API 代理，也没有拷贝 OCS 内部实现。原生 CLI 用的是各自已登录的账号。
 
+<p align="center">
+  <a href="#安装">安装</a> · <a href="#运行">运行</a> · <a href="#信任审批与恢复">信任、审批与恢复</a> · <a href="#其他机器">其他机器</a>
+</p>
+
+**安装后先预览流程**
+
+```sh
+sflow doctor
+sflow start --task "添加登录页" --write --dry-run --json
+```
+
+第一条检查依赖，第二条预览任务。核对哪些步骤可以改文件时，保留 `--dry-run`。
+
 ## 用户模板与默认流程
 
 配置一次，以后只传任务：

@@ -10,6 +10,19 @@ Run a workflow across independent Claude Code, Codex, Pi and Antigravity CLI (`a
 
 No orcr, Herdr, API proxy, or copied OCS internals. Native CLIs use their own authenticated accounts.
 
+<p align="center">
+  <a href="#install">Install</a> · <a href="#run">Run</a> · <a href="#trust-approvals-and-recovery">Trust, approvals, and recovery</a> · <a href="#other-machines">Other machines</a>
+</p>
+
+**Inspect a run after installation**
+
+```sh
+sflow doctor
+sflow start --task "Add a login screen" --write --dry-run --json
+```
+
+Check the dependencies, then inspect the proposed workflow. Keep `--dry-run` while you review which steps would be allowed to edit files.
+
 ## Install
 
 GitHub Release binaries are installed with:

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, existsSync, chmodSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, chmodSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { checked, command, cleanEnv, quote } from "./process";
@@ -17,11 +17,19 @@ export function allowWorker(path: string, quoted: string, commands = ["task", "r
 
 const ocsHome = () => process.env.OCS_HOME ?? join(homedir(), ".ocs");
 // Claude workers accept OCS wakes from other sessions (a team member is woken by `ocs dm`).
-export function claudeSettings(dir: string): string {
+//
+// Directories outside the session's working directory are opened with Read rules, not --add-dir.
+// Claude asks about every --add-dir directory it has no trust record for, forgets the answer when
+// the session ends, and defaults to leaving the directory out; a run directory is always new. A
+// Read rule allows the same reads, loads no skills or settings from there, and asks nothing.
+export function claudeSettings(dir: string, readable: string[] = []): string {
   const settings = join(dir, "claude-settings.json");
-  if (!existsSync(settings)) writeFileSync(settings, JSON.stringify({ permissions: { crossSessionInbound: "accept" } }), { mode: 0o600 });
+  const allow = [...new Set(readable.flatMap(d => existsSync(d) ? [d, realpathSync(d)] : [d]))].map(readRule);
+  writeFileSync(settings, JSON.stringify({ permissions: { crossSessionInbound: "accept", ...(allow.length ? { allow } : {}) } }), { mode: 0o600 });
   return settings;
 }
+// "//" makes the pattern absolute; the rest is gitignore syntax, so its own characters are escaped.
+function readRule(dir: string): string { return `Read(/${dir.replace(/[\\*?[\]]/g, "\\$&")}/**)`; }
 // Off unless the user sets it in their own environment. Deliberately not a workflow, template or
 // config field: a repository must not be able to turn off approvals on someone's machine.
 export const SKIP_PERMISSIONS_ENV = "SFLOW_CLAUDE_SKIP_PERMISSIONS";
@@ -35,9 +43,10 @@ export interface NativeOptions {
   model?: string;
   prompt: string;
   readOnly: boolean;
-  // Directories the agent may use besides its working directory (Codex: writable roots).
+  // Directories the agent may use besides its working directory (Codex: writable roots). Claude
+  // takes none: what it may read is in its settings.
   dirs: string[];
-  claude?: { settings: string; name: string; allowedTools: string; readDir?: string };
+  claude?: { settings: string; name: string; allowedTools: string };
 }
 // The command line that starts an agent's native TUI with its first prompt.
 export function nativeArgv(agent: Agent, o: NativeOptions): string[] {
@@ -45,8 +54,8 @@ export function nativeArgv(agent: Agent, o: NativeOptions): string[] {
   let argv: string[];
   if (agent === "claude") {
     const c = o.claude!;
-    argv = ["claude", ...(claudeSkipsPermissions() ? ["--dangerously-skip-permissions"] : ["--permission-mode", "default"]), "--settings", c.settings, "--name", c.name, ...dirs, "--allowedTools", c.allowedTools];
-    if (o.readOnly) argv.push(...(c.readDir ? ["--add-dir", c.readDir] : []), "--disallowedTools", "Edit,Write,NotebookEdit");
+    argv = ["claude", ...(claudeSkipsPermissions() ? ["--dangerously-skip-permissions"] : ["--permission-mode", "default"]), "--settings", c.settings, "--name", c.name, "--allowedTools", c.allowedTools];
+    if (o.readOnly) argv.push("--disallowedTools", "Edit,Write,NotebookEdit");
   } else if (agent === "pi") {
     // Pi has no per-tool approvals: read-only removes its edit/write tools, but bash stays available.
     argv = ["pi", ...(o.readOnly ? ["--exclude-tools", "edit,write"] : [])];
@@ -136,13 +145,12 @@ Report once using ${cliText} report done '<summary>' (or failed/blocked), adding
     }
     let argv: string[];
     if (step.agent === "claude") {
-      argv = nativeArgv("claude", { model: step.model, prompt, readOnly: step.policy === "read-only", dirs: [run.dir],
-        claude: { settings: claudeSettings(commonCwd), name: `sflow-${step.id}`,
+      argv = nativeArgv("claude", { model: step.model, prompt, readOnly: step.policy === "read-only", dirs: [],
+        // A read-only step starts outside its project, so it may read that too; otherwise every
+        // read of it asks "outside the working directories".
+        claude: { settings: claudeSettings(dir, [run.dir, ...(step.policy === "read-only" ? [step.cwd] : [])]), name: `sflow-${step.id}`,
           allowedTools: run.workflow.steps.filter(s => sessionRoot(run.workflow.steps, s) === sessionRoot(run.workflow.steps, step))
-            .map(s => { const p = join(run.dir, s.id, "worker"); return allowWorker(p, quote(p)); }).join(","),
-          // A read-only step starts outside its project, so the project joins Claude's working
-          // directories; otherwise every read of it asks "outside the working directories".
-          readDir: step.cwd } });
+            .map(s => { const p = join(run.dir, s.id, "worker"); return allowWorker(p, quote(p)); }).join(",") } });
     } else if (step.agent === "agy") {
       argv = nativeArgv("agy", { model: step.model, prompt, readOnly: step.policy === "read-only", dirs: [commonCwd, dir, ocsHome()] });
     } else if (step.agent === "codex") {

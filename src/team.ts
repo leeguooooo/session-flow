@@ -226,7 +226,7 @@ export async function spawnMember(o: SpawnOptions, tmux = new TeamTmux()): Promi
     // there and to OCS but not to the project, which it still reads by absolute path.
     const start = agent === "codex" && readOnly ? protocol : cwd;
     const argv = agent === "claude"
-      ? nativeArgv("claude", { model: m.model, prompt, readOnly, dirs: [dir], claude: { settings: claudeSettings(protocol), name: `sflow-${team.id}-${o.role}`,
+      ? nativeArgv("claude", { model: m.model, prompt, readOnly, dirs: [], claude: { settings: claudeSettings(dir, [dir]), name: `sflow-${team.id}-${o.role}`,
           allowedTools: [allowWorker(wrapper, quote(wrapper), ["ready", "ls"]), "Bash(ocs dm *)", "Bash(ocs read *)", "Bash(ocs whoami*)"].join(",") } })
       : agent === "codex"
         ? nativeArgv("codex", { model: m.model, prompt, readOnly, dirs: [...(readOnly ? [protocol] : []), dir, tmp, ocsHome] })

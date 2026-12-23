@@ -132,3 +132,17 @@ test("an answered menu still on screen is not reported as the next prompt (#7)",
   expect(await afterAnswer("a", async () => (++reads < 3 ? old : next), 10, 1)).toEqual(next);
   expect(await afterAnswer("a", async () => old, 3, 1)).toBe("unchanged");
 });
+
+test("a prompt keeps its id when the window width rewraps it, and changes with its text", () => {
+  const screen = (width: number, command = "bun test --coverage src/a.ts src/b.ts", second = "No, and tell the agent what to do differently") => {
+    const wrap = (text: string, indent = "") => text.match(new RegExp(`.{1,${width - indent.length}}(\\s|$)`, "g"))!.map((l, i) => (i ? indent : "") + l.trimEnd()).join("\n");
+    return ["────────────────", wrap(`Do you want to run this rather long command that wraps on narrow terminals: ${command}?`), "❯ 1. Yes, run it", wrap("  2. " + second, "     "), "", "  Enter to confirm"].join("\n");
+  };
+  const wide = parseMenu(screen(140))!;
+  for (const width of [80, 60, 40]) {
+    const menu = parseMenu(screen(width))!;
+    expect(menu.id).toBe(wide.id); expect(menu.options).toEqual(wide.options);
+  }
+  expect(parseMenu(screen(80, "rm -rf build"))!.id).not.toBe(wide.id);
+  expect(parseMenu(screen(80, undefined, "No, cancel"))!.id).not.toBe(wide.id);
+});

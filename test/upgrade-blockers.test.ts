@@ -74,7 +74,7 @@ test("unreadable records block with a way out, and a long list is cut short", as
   const found = await localUpgradeBlockers({ SFLOW_HOME: home }, quiet); expect(found).toHaveLength(40);
   const text = renderBlockers(found).join("\n");
   expect(text).toStartWith("40 records are"); expect(text).toContain("and 37 more"); expect(text.split("\n").length).toBeLessThan(10); expect(text).toContain("move ");
-  const server = Bun.serve({ port: 0, fetch: () => Response.json({ tag_name: "v9.0.0" }) }), lines: string[] = [], old = console.error; console.error = (l: string) => lines.push(l);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ tag_name: "v9.0.0" }) }), lines: string[] = [], old = console.error; console.error = (l: string) => lines.push(l);
   try { expect(await upgrade("0.8.0", "install", { SFLOW_HOME: home, HOME: home, SFLOW_UPGRADE_LATEST_URL: `http://127.0.0.1:${server.port}/`, SFLOW_UPGRADE_INSTALLER: "/nonexistent" })).toBe(2); }
   finally { console.error = old; server.stop(true); }
   expect(lines.join("\n")).toContain("not upgrading"); expect(lines.join("\n")).toContain("40 records");

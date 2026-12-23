@@ -18,6 +18,17 @@ test("Codex actor uses full native thread id even when discovery omits self", as
   } finally { if (old === undefined) delete process.env.CODEX_THREAD_ID; else process.env.CODEX_THREAD_ID = old; rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a hashed Codex short id (OCS 0.9.26+) is matched to its thread, and another session's is refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-identity-")), bin = join(dir, "ocs"), old = process.env.CODEX_THREAD_ID;
+  const thread = "01a2a212-d910-7873-8f5a-a29ddb0852ef", says = (body: object) => { writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(body)}'\n`); chmodSync(bin, 0o700); };
+  try {
+    delete process.env.CODEX_THREAD_ID;
+    says({ host: "codex", id: "codex-9dc452c8", threadId: thread }); expect(await new OcsTransport(bin).whoami("codex")).toBe(`codex-${thread}`);
+    says({ id: "codex-9dc452c8" }); process.env.CODEX_THREAD_ID = thread; expect(await new OcsTransport(bin).whoami("codex")).toBe(`codex-${thread}`);
+    process.env.CODEX_THREAD_ID = "01a2a212-d910-7873-8f5a-a29ddb085200"; await expect(new OcsTransport(bin).whoami("codex")).rejects.toThrow("full native");
+  } finally { if (old === undefined) delete process.env.CODEX_THREAD_ID; else process.env.CODEX_THREAD_ID = old; rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("Pi actor uses the full session id from the OCS Pi extension; agy is bound to its step", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-identity-")), bin = join(dir, "ocs");
   const old = process.env.OCS_PI_SESSION_ID;

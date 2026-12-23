@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { command } from "./process";
 import type { Agent, Message, Transport } from "./types";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -30,7 +31,10 @@ export class OcsTransport implements Transport {
       // Codex supplies this full id to tool commands. Roster discovery is
       // bounded and may omit a busy worker on machines with many sessions.
       const threadId = identity.threadId ?? process.env.CODEX_THREAD_ID;
-      if (typeof threadId !== "string" || !UUID.test(threadId) || !threadId.startsWith(id.slice(6))) throw new Error("full native Codex thread identity unavailable");
+      // The short id is the start of the thread id, or since OCS 0.9.26 the start of its SHA-256.
+      const short = id.slice(6);
+      if (typeof threadId !== "string" || !UUID.test(threadId) || (!threadId.startsWith(short) && !createHash("sha256").update(threadId).digest("hex").startsWith(short)))
+        throw new Error("full native Codex thread identity unavailable");
       return `codex-${threadId}`;
     }
     if (id.startsWith("pi-")) {

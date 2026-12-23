@@ -70,6 +70,8 @@ sflow run .sflow/implement-review.json
 
 运行期间，`sflow run` 会打印每个步骤实际观察到的变化（启动、接单、完成、受阻），两分钟没动静会提醒一次。某个 worker 弹出信任、登录或审批提示时，问题和带编号的选项会直接显示在同一个终端里，输入数字回车就能回答。结束时会打印一份验收摘要：每步 worker 报告了什么（标明未经核实）、sflow 用 git 在 worktree 里实际看到了什么、还剩什么要处理。进度写到 stderr；stdout 仍是原来的 JSON（第一段是 run ID，最后一段是最终状态）。`--progress json` 改为输出 NDJSON 事件，`--progress none` 不输出进度。
 
+在 Rex 或你自己的 tmux 里执行 `sflow run`、`start` 或 `resume` 时，每个 agent 会话开始后会在后台多出一个标签，不抢焦点。标签里就是 agent 的原生界面，可以看、可以直接打字，确认提示也能在那里选。最下面一行写着这是第几步，在跑、等你确认、受阻还是没人推进，需要时给出接着执行的命令；标签名上也有对应的标记。这一步结束后标签换成结果页，按回车关闭。关掉标签不会停止 agent。`--view none` 或 `SFLOW_VIEW=none` 关闭自动开标签，`--view rex|tmux` 指定开在哪里。在其他终端、普通 SSH 和 CI 里不会开标签，输出和以前一样；想看时手动执行 `sflow view <run-id> <step-id>`。跑在其他机器上的步骤和命令步骤没有标签。中文环境下常见步骤的标签用中文名，可以用 `SFLOW_LANG=en|zh` 指定。
+
 在另一个终端或由 agent 调用：
 
 ```sh
@@ -79,6 +81,7 @@ sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
+sflow view <run-id> <step-id>         # 在当前终端看这一步：实时会话、状态条、结果
 sflow attach <run-id> <step-id>
 sflow stats <run-id>
 ```

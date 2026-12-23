@@ -123,9 +123,9 @@ tmuxTest("a waiting menu is read from the pane and answered with keys", async ()
   } finally { await rt.stop(run, "a"); }
 });
 
-tmuxTest("a read-only Claude step starts in the shared workspace with its project as a working directory", async () => {
+tmuxTest("a read-only Claude step starts in the shared workspace and may read its project and run without --add-dir", async () => {
   const root = mkdtempSync(join(tmpdir(), "sf-runtime-")); cleanup.push(root);
-  const bin = join(root, "bin"), project = join(root, "project"); mkdirSync(bin); mkdirSync(project);
+  const bin = join(root, "bin"), project = join(root, "project [a]"); mkdirSync(bin); mkdirSync(project);
   process.env.SFLOW_HOME = join(root, "state"); process.env.PATH = bin + ":" + oldPath;
   writeFileSync(join(bin, "claude"), '#!/bin/sh\nwhile :; do sleep 1; done\n'); chmodSync(join(bin, "claude"), 0o700);
   const run = createRun(parseWorkflow({ version: 1, name: "claude-dirs", steps: [{ id: "look", agent: "claude", cwd: project, prompt: "p" }] }, root));
@@ -135,8 +135,14 @@ tmuxTest("a read-only Claude step starts in the shared workspace with its projec
     run.steps.look.status = "launching"; await rt.create(run, run.workflow.steps[0]);
     expect(run.steps.look.cwd).toBe(join(root, "state", "workspaces", "claude"));
     const start = readFileSync(join(run.dir, "look", "start.sh"), "utf8");
-    expect(start).toContain(`'--add-dir' '${project}'`);
-    expect(start).toContain(`'--add-dir' '${run.dir}'`);
+    // Claude asks about each new --add-dir directory in every session; Read rules ask nothing.
+    expect(start).not.toContain("--add-dir");
+    const settings = join(run.dir, "look", "claude-settings.json"); expect(start).toContain(`'--settings' '${settings}'`);
+    const { permissions } = JSON.parse(readFileSync(settings, "utf8"));
+    expect(permissions.crossSessionInbound).toBe("accept");
+    expect(permissions.allow).toContain(`Read(/${run.dir}/**)`);
+    expect(permissions.allow).toContain(`Read(/${root}/project \\[a\\]/**)`);
+    expect(permissions.allow.every((r: string) => r.startsWith("Read(//"))).toBe(true);
   } finally { await rt.stop(run, "look"); }
 });
 

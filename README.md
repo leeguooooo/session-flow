@@ -284,7 +284,7 @@ To align versions, inspect with `sflow upgrade --hosts --check`, then apply with
 `sflow upgrade --hosts`. It verifies the local upgrade before updating configured
 hosts to that exact release. `sflow hosts upgrade box mini --check` / `sflow hosts
 upgrade box mini` selects hosts and matches the currently installed driver, without
-upgrading the driver. Busy or uncertain runs/team sessions are left for you to
+upgrading the driver. Runs and team sessions that are still alive are left for you to
 finish or stop; no worker is stopped by the updater. A partial failure lists each
 host and returns nonzero; recheck before explicitly resuming. Don't dispatch new
 work concurrently with alignment. Installs verify checksums and atomically replace

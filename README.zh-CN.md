@@ -212,7 +212,7 @@ sflow hosts check                     # sflow 版本、工具、负载、剩余�
 - 模板里也能写 `host` 和 command 步骤；`sflow start --host <步骤>=<主机>[,<主机>…]` 可以为这一次 run 改某个步骤的主机。
 - `sflow hosts gc [--days 7]` 清理主机上已结束的 command 任务。
 
-统一升级先看计划：`sflow upgrade --hosts --check`，再执行 `sflow upgrade --hosts`。本机安装核验成功后，由新版本把配置的主机升级到同一个确切版本，不会各自取 latest。只对齐指定主机用 `sflow hosts upgrade box mini --check` / `sflow hosts upgrade box mini`，目标是当前 driver 的版本。未结束的 run、团队会话和已占用槽位会阻止对应机器的替换；更新器不会停止 worker。部分失败会逐台列出并返回非零，先检查再明确重试；升级期间不要同时派发新任务。安装会校验 SHA-256 并原子替换二进制。旧版本没有这些参数时，先执行一次 `sflow upgrade` 获取新命令。
+统一升级先看计划：`sflow upgrade --hosts --check`，再执行 `sflow upgrade --hosts`。本机安装核验成功后，由新版本把配置的主机升级到同一个确切版本，不会各自取 latest。只对齐指定主机用 `sflow hosts upgrade box mini --check` / `sflow hosts upgrade box mini`，目标是当前 driver 的版本。本机只看还活着的东西：驱动进程、agent 会话、命令任务还在，或者连不上远程机器、查不清时，才会拦住升级，旧的 blocked / cancelled 记录不拦。远程主机上，未结束的 run、团队会话和已占用槽位仍会阻止替换；更新器不会停止 worker。部分失败会逐台列出并返回非零，先检查再明确重试；升级期间不要同时派发新任务。安装会校验 SHA-256 并原子替换二进制。旧版本没有这些参数时，先执行一次 `sflow upgrade` 获取新命令。
 
 
 GUI 操作、截图、用你钥匙串签名，以及任何用到本机屏幕或浏览器 profile 的事，都不能给 host。host 步骤也碰不到远端的桌面：它是 SSH 上的终端会话，没有那台机器的录屏和 GUI 权限。

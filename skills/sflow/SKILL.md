@@ -17,7 +17,7 @@ assignment instead of this skill. Never start a new run from inside a worker.
 ## Setup
 
 ```sh
-sflow version || use install sflow@0.8.2
+sflow version || use install sflow@0.9.0
 ```
 
 Without the use manager, download a matching archive from [GitHub Releases](https://github.com/leeguooooo/session-flow/releases), verify the SHA-256 sidecar, and put the binary on PATH.

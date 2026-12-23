@@ -44,7 +44,10 @@ export function parseMenu(screen: string): Menu | null {
       if (text || question.length) question.unshift(text);
     }
     while (question.length && !question[0]) question.shift();
-    const id = createHash("sha256").update(JSON.stringify([question, options])).digest("hex").slice(0, 8);
+    // The TUI wraps its text to the window, so the id must not depend on where the lines break: a
+    // viewer opening or resizing between status and answer would otherwise look like a new prompt.
+    const unwrapped = [question.join(""), ...options].map(t => t.replace(/\s+/g, ""));
+    const id = createHash("sha256").update(JSON.stringify(unwrapped)).digest("hex").slice(0, 8);
     return { id, question, options, selected: entries.findIndex(e => e.line === i) };
   }
   return null;

@@ -18,9 +18,9 @@ async function readWhenWritten(path: string): Promise<string> {
 }
 afterEach(() => { process.env.PATH = oldPath; delete process.env.SFLOW_HOME; for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 test("inherited runtime identity is removed without discarding auth/config", () => {
-  const keys = { TMUX: "existing", TMUX_PANE: "%1", CLAUDECODE: "1", CODEX_THREAD_ID: "parent", SFLOW_TOKEN: "parent", CODEX_HOME: "/config" };
+  const keys = { TMUX: "existing", TMUX_PANE: "%1", CLAUDECODE: "1", CODEX_THREAD_ID: "parent", SFLOW_TOKEN: "parent", CODEX_HOME: "/config", REX_BLOCK: "block:parent", REX_SERVER: "unix:///rex.sock" };
   const original = Object.fromEntries(Object.keys(keys).map(k => [k, process.env[k]])); Object.assign(process.env, keys);
-  try { const e = cleanEnv(); expect(e.TMUX).toBeUndefined(); expect(e.CODEX_THREAD_ID).toBeUndefined(); expect(e.SFLOW_TOKEN).toBeUndefined(); expect(e.CODEX_HOME).toBe("/config"); }
+  try { const e = cleanEnv(); expect(e.TMUX).toBeUndefined(); expect(e.CODEX_THREAD_ID).toBeUndefined(); expect(e.SFLOW_TOKEN).toBeUndefined(); expect(e.REX_BLOCK).toBeUndefined(); expect(e.REX_SERVER).toBeUndefined(); expect(e.CODEX_HOME).toBe("/config"); }
   finally { for (const k of Object.keys(keys)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
 });
 tmuxTest("real tmux sessions forward model safely and isolate per-worker context", async () => {
@@ -151,4 +151,20 @@ tmuxTest("continuation sends the new wrapper to the same native process without 
     expect(readFileSync(join(r.dir, "first", "terminal.txt"), "utf8")).toContain("Next Session Flow round");
     expect(readFileSync(join(r.dir, "second", "terminal.txt"), "utf8")).toContain("Next Session Flow round");
   } finally { await rt.stop(r, "second"); }
+});
+
+tmuxTest("a worker does not inherit the Rex tab sflow was started from", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sf-runtime-")); cleanup.push(root);
+  const bin = join(root, "bin"), project = join(root, "project"); mkdirSync(bin); mkdirSync(project);
+  process.env.SFLOW_HOME = join(root, "state"); process.env.PATH = bin + ":" + oldPath;
+  const oldBlock = process.env.REX_BLOCK; process.env.REX_BLOCK = "block:parent";
+  writeFileSync(join(bin, "pi"), '#!/bin/sh\nenv > env.tmp && mv env.tmp env.txt\nwhile :; do sleep 1; done\n'); chmodSync(join(bin, "pi"), 0o700);
+  const run = createRun(parseWorkflow({ version: 1, name: "rex-env", steps: [{ id: "p", agent: "pi", cwd: project, prompt: "test" }] }, root));
+  cleanup.push(join(run.socket, ".."));
+  const rt = new TmuxRuntime(["/bin/true"]);
+  try {
+    run.steps.p.status = "launching"; await rt.create(run, run.workflow.steps[0]);
+    const env = await readWhenWritten(join(run.steps.p.cwd!, "env.txt"));
+    expect(env).toContain("TMUX="); expect(env).not.toContain("REX_BLOCK");
+  } finally { if (oldBlock === undefined) delete process.env.REX_BLOCK; else process.env.REX_BLOCK = oldBlock; await rt.stop(run, "p"); }
 });

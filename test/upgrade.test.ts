@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { detectSkills, fetchLatest, maybeNotice, newer, noticeDisabled, runUpdateCheck, upgrade } from "../src/upgrade";
 
+// Test servers bind 127.0.0.1 itself: on macOS a server on all addresses can be given a port another
+// process already holds on 127.0.0.1, and that process then answers our requests.
 let tag: unknown = "v0.2.0", status = 200, auth = "";
-const server = Bun.serve({ port: 0, fetch(req) { auth = req.headers.get("authorization") ?? ""; return Response.json({ tag_name: tag }, { status }); } });
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { auth = req.headers.get("authorization") ?? ""; return Response.json({ tag_name: tag }, { status }); } });
 afterAll(() => server.stop(true));
 const url = `http://127.0.0.1:${server.port}/latest`;
 
@@ -27,7 +29,7 @@ test("latest release lookup never throws and honours GH_TOKEN / GITHUB_TOKEN", a
   // A rejected token is retried once without it.
   for (const code of [401, 403]) {
     const auths: string[] = [];
-    const bad = Bun.serve({ port: 0, fetch(req) { const a = req.headers.get("authorization") ?? ""; auths.push(a); return a ? new Response("bad credentials", { status: code }) : Response.json({ tag_name: "v0.2.1" }); } });
+    const bad = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { const a = req.headers.get("authorization") ?? ""; auths.push(a); return a ? new Response("bad credentials", { status: code }) : Response.json({ tag_name: "v0.2.1" }); } });
     try {
       expect(await fetchLatest({ SFLOW_UPGRADE_LATEST_URL: `http://127.0.0.1:${bad.port}/latest`, GH_TOKEN: "stale" })).toEqual({ version: "0.2.1" });
       expect(auths).toEqual(["Bearer stale", ""]);
@@ -42,7 +44,7 @@ test("latest release lookup never throws and honours GH_TOKEN / GITHUB_TOKEN", a
 
 test("the release page redirect names the latest version without the API, which stays the fallback", async () => {
   let location = "https://github.com/x/y/releases/tag/v0.3.1", pageHits = 0;
-  const page = Bun.serve({ port: 0, fetch() { pageHits++; return new Response(null, { status: location ? 302 : 404, headers: location ? { location } : {} }); } });
+  const page = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { pageHits++; return new Response(null, { status: location ? 302 : 404, headers: location ? { location } : {} }); } });
   try {
     const pageUrl = `http://127.0.0.1:${page.port}/releases/latest`;
     tag = "v0.2.0"; status = 403;

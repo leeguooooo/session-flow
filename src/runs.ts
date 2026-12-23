@@ -18,7 +18,7 @@ function runIds(): string[] {
   return readdirSync(dir).filter(name => /^[0-9a-f-]{36}$/.test(name));
 }
 
-function driverLive(dir: string): boolean {
+export function driverLive(dir: string): boolean {
   try {
     const pid = Number(readFileSync(join(dir, "driver.lock"), "utf8"));
     if (!Number.isSafeInteger(pid) || pid < 1) return false;

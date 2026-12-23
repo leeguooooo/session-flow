@@ -120,7 +120,9 @@ head -n 4 /tmp/sflow-<name>.json     # {"runId": "...", "channel": "sflow-..."}
 tail -n 20 /tmp/sflow-<name>.log     # what has happened so far
 ```
 
-(In Claude Code, prefer the Bash tool's background mode.) A run started from a
+(In Claude Code, prefer the Bash tool's background mode.) When this conversation runs in Rex or
+tmux, sflow opens a background tab per agent step where the user can watch, type and answer
+prompts; tell them once. Pass `--view none` if they do not want tabs. A run started from a
 terminal by the user accepts typed answers to prompts; one you start in the
 background does not, so answer through `sflow answer` as below. Then watch it:
 
@@ -164,7 +166,7 @@ The choice belongs to the user, but they answer in this conversation:
    output names any follow-up prompt; if it says the screen still shows the
    answered prompt, check `sflow status` before asking again.
 
-The user can still answer directly with `sflow attach <run-id> <step-id>`.
+The user can still answer directly in the step's tab, or with `sflow view <run-id> <step-id>`.
 Never add bypass flags.
 
 - Ctrl-C or a killed driver leaves workers running: `sflow resume <run-id>`.

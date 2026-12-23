@@ -15,6 +15,9 @@ import { resolveResult } from "./results";
 import { preflight, requiredTools } from "./preflight";
 import { installSkill } from "./skill";
 import { afterAnswer, parseMenu, menuKeys } from "./prompt";
+import { Tabs, resolveView, type ViewKind } from "./tabs";
+import { view } from "./view";
+import { detectLang } from "./lang";
 import { Progress, describe, type ProgressMode } from "./progress";
 import { reviewRun, renderReview } from "./review";
 import { doctor, renderChecks } from "./doctor";
@@ -53,13 +56,15 @@ function progressMode(list: string[]): ProgressMode {
   return mode as ProgressMode;
 }
 // stdout keeps the machine-readable JSON (run id first, final state last); progress goes to stderr.
-async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode) {
+async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode, viewKind: ViewKind) {
   const progress = new Progress(run, runtime, mode); progress.start();
-  try { await drive(run, runtime, transport); } finally { await progress.stop(); }
+  const tabs = viewKind === "none" ? undefined : new Tabs(run, viewKind, cli, (r, id) => runtime.exists(r, id), detectLang(), line => { if (mode === "text") console.error(line); });
+  tabs?.start();
+  try { await drive(run, runtime, transport); } finally { await progress.stop(); await tabs?.stop(); }
   if (mode === "text") for (const line of renderReview(await reviewRun(run, runtime))) console.error(line);
   else if (mode === "json") console.error(JSON.stringify({ type: "review", ...await reviewRun(run, runtime) }));
 }
-const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "logs", "answer", "review", "resume", "stop"]);
+const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "stop"]);
 async function main() {
   const [cmd, arg, ...rest] = args;
   maybeNotice(pkg.version, cmd, cli);
@@ -91,6 +96,9 @@ sflow status <run-id>                reconcile explicit worker reports, print JS
                                      (any command taking <run-id> accepts an unambiguous prefix)
 sflow stats <run-id>                 message counts and context bytes (not tokens)
 sflow result <run-id> <step-id>       read one complete result on demand
+                                     run, start and resume open a tab per agent when started in Rex or
+                                     tmux; --view none (or SFLOW_VIEW=none) turns that off
+sflow view <run-id> <step-id>         watch and use one step, with a status line and its result at the end
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
                                      choose option n of the prompt status reported
@@ -165,7 +173,8 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (cmd === "template") { templateCommand(args.slice(1)); return; }
   if (cmd === "config") { configCommand(args.slice(1)); return; }
   if (cmd === "start") {
-    const { plan, dryRun, json, progress } = startPlan(args.slice(1));
+    const startArgs = args.slice(1), viewKind = resolveView(takeFlag(startArgs, "--view"));
+    const { plan, dryRun, json, progress } = startPlan(startArgs);
     if (!json) for (const line of describePlan(plan)) console.error(line);
     if (dryRun) { print({ dryRun: true, ...plan }); return; }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
@@ -173,7 +182,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     const hosts = freezeHosts(plan.workflow); await hostPreflight(plan.workflow, hosts);
     const run = createRun(plan.workflow, plan.origin, hosts); print({ runId: run.id, channel: run.channel, origin: originSummary(plan.origin) });
     const unlock = lockRun(run);
-    try { await driveWatched(run, progress as ProgressMode); } finally { unlock(); }
+    try { await driveWatched(run, progress as ProgressMode, viewKind); } finally { unlock(); }
     print(publicRun(run)); if (run.status !== "done") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; } return;
   }
   if (cmd === "task") { if (arg) throw new Error("task takes no arguments"); print(await workerTask(transport)); return; }
@@ -186,8 +195,8 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (cmd === "validate" || cmd === "run") {
     const summary = cmd === "validate" && rest.length === 1 && rest[0] === "--summary";
     if (summary) rest.splice(0, 1);
-    const mode = cmd === "run" ? progressMode(rest) : "none";
-    if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none]" : " [--summary]"}`);
+    const mode = cmd === "run" ? progressMode(rest) : "none", viewKind = cmd === "run" ? resolveView(takeFlag(rest, "--view")) : "none";
+    if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none] [--view auto|rex|tmux|none]" : " [--summary]"}`);
     const file = resolve(arg), workflow = parseWorkflow(JSON.parse(readFileSync(file, "utf8")), dirname(file));
     if (cmd === "validate") {
       if (summary) {
@@ -201,7 +210,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     const hosts = freezeHosts(workflow); await hostPreflight(workflow, hosts);
     const run = createRun(workflow, undefined, hosts); print({ runId: run.id, channel: run.channel });
     const unlock = lockRun(run);
-    try { await driveWatched(run, mode); } finally { unlock(); }
+    try { await driveWatched(run, mode, viewKind); } finally { unlock(); }
     print(publicRun(run)); if (run.status !== "done") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; } return;
   }
   if (cmd === "runs") {
@@ -230,6 +239,10 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     reconcile(run, await transport.read(run.channel, `sflow-${run.id}`));
     if (!run.steps[rest[0]].result) throw new Error("no terminal result yet");
     print(resolveResult(run, rest[0], run.steps[rest[0]].result!)); return;
+  }
+  if (cmd === "view") {
+    if (rest.length !== 1) throw new Error("view <run-id> <step-id>");
+    await view(run.id, rest[0], runtime, detectLang()); return;
   }
   if (cmd === "attach" || cmd === "logs") {
     if (rest.length !== 1 || !run.steps[rest[0]]) throw new Error("valid step id required");
@@ -269,7 +282,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (after === "unchanged") { print({ step, answered, screen: "still shows the answered prompt; check sflow status before asking again" }); return; }
     print({ step, answered, ...(after ? { nextPrompt: after } : {}) }); return;
   }
-  const resumeMode = cmd === "resume" ? progressMode(rest) : "none";
+  const resumeMode = cmd === "resume" ? progressMode(rest) : "none", resumeView = cmd === "resume" ? resolveView(takeFlag(rest, "--view")) : "none";
   if (cmd === "review") {
     const json = rest[0] === "--json";
     if (rest.length > (json ? 1 : 0)) throw new Error("review <run-id> [--json]");
@@ -339,7 +352,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
           s.status = "starting"; s.promptAt = Date.now(); delete s.error;
         }
       }
-      run.status = "running"; saveRun(run); await driveWatched(run, resumeMode);
+      run.status = "running"; saveRun(run); await driveWatched(run, resumeMode, resumeView);
     }
   } finally { unlock(); }
   print(publicRun(run)); if (String(run.status) !== "done" && cmd === "resume") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; }

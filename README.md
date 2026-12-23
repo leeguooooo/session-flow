@@ -76,6 +76,8 @@ sflow run .sflow/implement-review.json
 
 While it runs, `sflow run` prints each step's observed changes (starting, accepted, done, blocked) and a reminder after two quiet minutes. When a worker shows a trust, login or approval prompt, the question and numbered options appear in the same terminal: type a number and Enter to answer. At the end it prints a review: per step what the worker reported (marked as not verified), what sflow saw in each worktree with git, and what is left to do. Progress goes to stderr; stdout keeps the JSON it always had (run ID first, final state last). `--progress json` prints NDJSON events instead, `--progress none` nothing.
 
+Started inside Rex or your own tmux, `sflow run`, `start` and `resume` also open one tab per agent session, in the background, when its step starts. The tab is the agent's real TUI, so you can read along, type to it or answer its prompt there. A line at the bottom says which step it is and whether it is working, waiting for you, stuck or no longer driven, with the command that continues it; the tab name carries the same mark. When the step ends the tab shows its result until you press Enter. Closing a tab never stops the agent. `--view none` or `SFLOW_VIEW=none` turns tabs off; `--view rex|tmux` picks one. In any other terminal, over plain SSH and in CI nothing opens and the output is unchanged; `sflow view <run-id> <step-id>` shows the same thing by hand. Steps on other hosts and command steps get no tab. Common step ids get Chinese names in a Chinese environment (`SFLOW_LANG=en|zh` overrides).
+
 From another terminal or an agent:
 
 ```sh
@@ -85,6 +87,7 @@ sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
+sflow view <run-id> <step-id>         # its live session, status line and result, in this terminal
 sflow attach <run-id> <step-id>
 sflow stats <run-id>
 ```

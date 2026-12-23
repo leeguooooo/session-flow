@@ -167,7 +167,7 @@ The choice belongs to the user, but they answer in this conversation:
    answered prompt, check `sflow status` before asking again.
 
 The user can still answer directly in the step's tab, or with `sflow view <run-id> <step-id>`.
-Never add bypass flags.
+Never add bypass flags, and never set `SFLOW_CLAUDE_SKIP_PERMISSIONS` yourself: it is the user's own setting.
 
 - Ctrl-C or a killed driver leaves workers running: `sflow resume <run-id>`.
 - After a readiness timeout, deal with what the error names, then `sflow resume <run-id>`; a still-open worker gets a fresh readiness window and its prompt shows again.

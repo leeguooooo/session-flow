@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { claudeSkipsPermissions, SKIP_PERMISSIONS_NOTICE } from "./runtime";
 import { OcsTransport } from "./ocs";
 import { preflight, requiredTools } from "./preflight";
 import { command } from "./process";
@@ -75,6 +76,7 @@ export async function teamCommand(args: string[], cli: string[], transport = new
     // Clear rule errors (an unsupported agent, a bad role) before "not installed" ones.
     validateSpawn(options);
     await preflight(requiredTools(tmux.binary, transport.binary, [agent]));
+    if (claudeSkipsPermissions() && options.agent === "claude" && !json) console.error(SKIP_PERMISSIONS_NOTICE);
     const { member } = await spawnMember(options, tmux);
     if (!json) console.error(`started ${role} (${member.agent}) in team ${team}; waiting for it to report ready…`);
     if (noWait) { if (json) console.log(JSON.stringify(publicMember(loadTeam(team), member), null, 2)); return 0; }

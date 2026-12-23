@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseWorkflow } from "../src/config";
 import { createRun } from "../src/store";
-import { TmuxRuntime } from "../src/runtime";
+import { TmuxRuntime, claudeSkipsPermissions, nativeArgv } from "../src/runtime";
 import { cleanEnv, command } from "../src/process";
 import { parseMenu, menuKeys } from "../src/prompt";
 import { tmuxTest } from "./tmux";
@@ -17,6 +17,23 @@ async function readWhenWritten(path: string): Promise<string> {
   return readFileSync(path, "utf8");
 }
 afterEach(() => { process.env.PATH = oldPath; delete process.env.SFLOW_HOME; for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+test("Claude keeps its approvals unless the user's environment turns them off, and only Claude is affected", () => {
+  const old = process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS, flag = "--dangerously-skip-permissions";
+  const argv = (agent: "claude" | "codex") => nativeArgv(agent, { prompt: "p", readOnly: true, dirs: [], claude: { settings: "s", name: "n", allowedTools: "" } });
+  try {
+    for (const off of [undefined, "", "0"]) {
+      if (off === undefined) delete process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS; else process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS = off;
+      expect(argv("claude").slice(0, 3)).toEqual(["claude", "--permission-mode", "default"]); expect(argv("claude")).not.toContain(flag);
+    }
+    process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS = "1";
+    expect(argv("claude")).toContain(flag); expect(argv("claude")).not.toContain("--permission-mode");
+    expect(argv("claude").join(" ")).toContain("--disallowedTools Edit,Write,NotebookEdit");
+    expect(argv("codex").join(" ")).not.toContain("dangerously");
+    expect(() => claudeSkipsPermissions({ SFLOW_CLAUDE_SKIP_PERMISSIONS: "yes" })).toThrow("must be 1 or 0");
+    // The worker does not pass it on to anything it starts.
+    expect(cleanEnv().SFLOW_CLAUDE_SKIP_PERMISSIONS).toBeUndefined();
+  } finally { if (old === undefined) delete process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS; else process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS = old; }
+});
 test("inherited runtime identity is removed without discarding auth/config", () => {
   const keys = { TMUX: "existing", TMUX_PANE: "%1", CLAUDECODE: "1", CODEX_THREAD_ID: "parent", SFLOW_TOKEN: "parent", CODEX_HOME: "/config", REX_BLOCK: "block:parent", REX_SERVER: "unix:///rex.sock" };
   const original = Object.fromEntries(Object.keys(keys).map(k => [k, process.env[k]])); Object.assign(process.env, keys);

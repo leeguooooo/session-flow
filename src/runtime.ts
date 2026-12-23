@@ -22,6 +22,15 @@ export function claudeSettings(dir: string): string {
   if (!existsSync(settings)) writeFileSync(settings, JSON.stringify({ permissions: { crossSessionInbound: "accept" } }), { mode: 0o600 });
   return settings;
 }
+// Off unless the user sets it in their own environment. Deliberately not a workflow, template or
+// config field: a repository must not be able to turn off approvals on someone's machine.
+export const SKIP_PERMISSIONS_ENV = "SFLOW_CLAUDE_SKIP_PERMISSIONS";
+export function claudeSkipsPermissions(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[SKIP_PERMISSIONS_ENV] ?? "";
+  if (!["", "0", "1"].includes(value)) throw new Error(`${SKIP_PERMISSIONS_ENV} must be 1 or 0`);
+  return value === "1";
+}
+export const SKIP_PERMISSIONS_NOTICE = `Claude sessions start with --dangerously-skip-permissions (${SKIP_PERMISSIONS_ENV}=1): they run commands without asking, read-only steps included`;
 export interface NativeOptions {
   model?: string;
   prompt: string;
@@ -36,7 +45,7 @@ export function nativeArgv(agent: Agent, o: NativeOptions): string[] {
   let argv: string[];
   if (agent === "claude") {
     const c = o.claude!;
-    argv = ["claude", "--permission-mode", "default", "--settings", c.settings, "--name", c.name, ...dirs, "--allowedTools", c.allowedTools];
+    argv = ["claude", ...(claudeSkipsPermissions() ? ["--dangerously-skip-permissions"] : ["--permission-mode", "default"]), "--settings", c.settings, "--name", c.name, ...dirs, "--allowedTools", c.allowedTools];
     if (o.readOnly) argv.push(...(c.readDir ? ["--add-dir", c.readDir] : []), "--disallowedTools", "Edit,Write,NotebookEdit");
   } else if (agent === "pi") {
     // Pi has no per-tool approvals: read-only removes its edit/write tools, but bash stays available.

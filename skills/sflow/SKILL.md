@@ -105,6 +105,9 @@ Save it under the project (for example `.sflow/<name>.json`), then:
 sflow validate workflow.json
 ```
 
+For concise text, use `sflow validate workflow.json --summary` when the installed CLI lists that flag. Long commands are abbreviated with their exact-argv SHA-256; omit `--summary` to inspect the full workflow JSON and arguments before execution. Summary mode does not start a run.
+
+
 ## Run it
 
 `sflow run` stays in the foreground until the workflow finishes, which can take

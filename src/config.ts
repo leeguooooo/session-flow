@@ -44,8 +44,14 @@ export function parseWorkflow(value: unknown, base: string): Workflow {
     if (isCommand) {
       if (s.input !== undefined && s.input !== "snapshot" && s.input !== "none") throw new Error(`${s.id}: input must be snapshot or none`);
       if (s.input === "none" && (s.workspace !== undefined || s.artifacts !== undefined)) throw new Error(`${s.id}: input: none cannot use workspace or artifacts`);
-      if (!Array.isArray(s.command) || !s.command.length || s.command.length > 256 || s.command.some(a => typeof a !== "string" || !a || Buffer.byteLength(a) > 8192))
+      if (!Array.isArray(s.command) || !s.command.length)
         throw new Error(`${s.id}: a command step needs command: ["program", "arg", …]`);
+      if (s.command.length > 256) throw new Error(`${s.id}: command has ${s.command.length} entries; maximum is 256 (including the program)`);
+      for (const [index, argument] of s.command.entries()) {
+        if (typeof argument !== "string" || !argument) throw new Error(`${s.id}: command[${index}] must be a non-empty string`);
+        const bytes = Buffer.byteLength(argument);
+        if (bytes > 8192) throw new Error(`${s.id}: command[${index}] is ${bytes} UTF-8 bytes; maximum is 8192. Shorten the argument or use input: snapshot with a script file.`);
+      }
       for (const k of ["model", "worktree", "inPlace", "reuseSession"]) if (s[k] !== undefined) throw new Error(`${s.id}: ${k} does not apply to a command step`);
       if (s.allowFailure !== undefined && typeof s.allowFailure !== "boolean") throw new Error(`${s.id}: allowFailure must be boolean`);
       if (s.policy !== undefined && s.policy !== "read-only") throw new Error(`${s.id}: a command step runs in an owned directory; workspace-write policy does not apply`);

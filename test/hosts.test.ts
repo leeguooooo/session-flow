@@ -1,17 +1,18 @@
 import { test, expect, afterEach, beforeEach } from "bun:test";
-import { realpathSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, chmodSync, readdirSync, utimesSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, chmodSync, readdirSync, utimesSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseWorkflow } from "../src/config";
 import { tmuxTest } from "./tmux";
-import { createRun, saveRun } from "../src/store";
+import { createRun, saveRun, loadRun } from "../src/store";
 import { tick, reconcile } from "../src/engine";
 import { HostRouter } from "../src/hostrun";
 import { TmuxRuntime } from "../src/runtime";
 import { SshLink, parseHost, candidates, unfit, REMOTE_PROTOCOL } from "../src/hosts";
 import { freezeHosts, gcSummary } from "../src/hosts-cli";
 import { resolveResult } from "../src/results";
+import { createHash } from "node:crypto";
 import { eventProof } from "../src/protocol";
 import type { Message, Run, Transport, HostConfig } from "../src/types";
 
@@ -654,6 +655,7 @@ test("a busy host keeps the run going; the step waits up to its timeout, then is
   await tick(run, rt, new NoTransport());
   expect(run.steps.build.status).toBe("running");
   expect(run.steps.build.hostWaitSince).toBeUndefined();
+  expect(run.steps.build.error).toBeUndefined();
   // Waiting longer than the step's timeout ends it, with the last reason.
   const late = setup([{ id: "build", agent: "command", host: "mini", command: ["true"], timeoutSeconds: 60 }], { mini: host("mini") });
   const busy: SessionRuntime = { async create() {}, async exists() { return false; }, async stop() {}, async startCommand() { return { wait: "mini is busy (load 9.1 per core)" }; } };
@@ -1011,4 +1013,115 @@ test("doctor defers command lookup on an older protocol-3 host instead of reject
     expect(checks.find(c => c.name === "probe command")).toMatchObject({ level: "skip", detail: expect.stringContaining("sflow hosts upgrade mini") });
     expect(lookups).toBe(0);
   } finally { SshLink.prototype.call = original; }
+});
+
+test("successful command adoption clears stale placement diagnostics", async () => {
+  const run = setup([{ id: "build", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });
+  Object.assign(run.steps.build, { status: "launching", job: { id: "owned-job", phase: "starting" },
+    hostWaitSince: Date.now() - 100, error: "waiting for a host: mini is busy" });
+  let starts = 0;
+  const rt: SessionRuntime = {
+    async create() {}, async exists() { return false; }, async stop() {}, async pollCommand() {},
+    async startCommand(r: Run) { starts++; r.steps.build.status = "running"; r.steps.build.job!.phase = "running"; return { ok: true as const }; },
+  };
+  await tick(run, rt, new NoTransport());
+  expect(starts).toBe(1);
+  expect(run.steps.build.status).toBe("running");
+  expect(run.steps.build.error).toBeUndefined();
+  expect(run.steps.build.hostWaitSince).toBeUndefined();
+});
+
+test("new uncertain command errors survive placement cleanup and are not resent", async () => {
+  for (const recovering of [false, true]) {
+    const run = setup([{ id: "build", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });
+    Object.assign(run.steps.build, { hostWaitSince: Date.now() - 100, error: "waiting for a host: mini is busy" });
+    if (recovering) Object.assign(run.steps.build, { status: "launching", job: { id: "owned-job", phase: "starting" } });
+    let starts = 0;
+    const rt: SessionRuntime = {
+      async create() {}, async exists() { return false; }, async stop() {}, async pollCommand() {},
+      async startCommand(r: Run) {
+        starts++; Object.assign(r.steps.build, { status: "uncertain", uncertainty: "launch", error: "owned launch outcome unknown" });
+        return { error: "owned launch outcome unknown" };
+      },
+    };
+    await tick(run, rt, new NoTransport());
+    await tick(run, rt, new NoTransport());
+    expect(starts).toBe(1);
+    expect(run.steps.build.status).toBe("uncertain");
+    expect(run.steps.build.error).toBe("owned launch outcome unknown");
+  }
+});
+
+test("large command receipts retain every artifact and resume collection without rerunning", async () => {
+  const marker=join(base,"large-command-executions");
+  const script=`import {mkdirSync,writeFileSync,appendFileSync} from "node:fs";appendFileSync(${JSON.stringify(marker)},"once\\n");mkdirSync("out");for(let i=0;i<555;i++)writeFileSync("out/"+i+"-"+"x".repeat(128)+".txt",String(i));`;
+  const run=setup([{id:"c",agent:"command",host:"mini",command:[process.execPath,"-e",script],artifacts:["out"]},
+    {id:"r",agent:"codex",prompt:"review",host:"mini",dependsOn:["c"]}],{mini:host("mini")});
+  const rt=router(),step=run.workflow.steps[0];
+  Object.assign(run.steps.c,{status:"launching",startedAt:Date.now()});
+  expect(await rt.startCommand(run,step)).toEqual({ok:true});
+  const until=Date.now()+120000;
+  while((run.steps.c.status as string)==="running") {
+    if(Date.now()>until)throw new Error("large receipt collection did not finish");
+    await rt.pollCommand(run,step);await Bun.sleep(50);
+  }
+  expect(run.steps.c.status).toBe("done");
+  const ref=run.steps.c.result!,full=resolveResult(run,"c",ref) as any;
+  expect(full.details.artifactFiles.length).toBe(555);
+  expect(full.artifacts.length).toBe(556);
+  expect(Number(ref.bytes)).toBeGreaterThan(128*1024);
+  expect(Buffer.byteLength(JSON.stringify(ref))).toBeLessThan(1024);
+  for(const f of full.details.artifactFiles) {
+    const body=readFileSync(f.path);expect(body.length).toBe(f.bytes);expect(createHash("sha256").update(body).digest("hex")).toBe(f.sha256);
+  }
+  // Receipt file survived, but the driver journal did not record completion yet.
+  Object.assign(run.steps.c,{status:"running",lifecycle:"active"});run.steps.c.job!.phase="exited";delete run.steps.c.result;delete run.steps.c.job!.receipt;delete run.steps.c.finishedAt;saveRun(run);
+  const restored=loadRun(run.id),recovered=router();await recovered.pollCommand(restored,step);
+  expect(restored.steps.c.status).toBe("done");expect(restored.steps.c.result).toEqual(ref);
+  expect(readFileSync(marker,"utf8")).toBe("once\n");
+  expect(await recovered.placeAgent(restored,restored.workflow.steps[1])).toEqual({ok:true});
+  const {buildTask}=await import("../src/context");
+  const task=await recovered.remoteTask(restored,restored.workflow.steps[1],buildTask(restored,restored.workflow.steps[1]));
+  const sent=JSON.parse(readFileSync(task.dependencies.c.resultFile as string,"utf8"));expect(sent.details.artifactFiles.length).toBe(555);
+  const map=(path:string)=>{for(const [from,to] of Object.entries(task.pathMap!))if(path.startsWith(from+"/"))return to+path.slice(from.length);return path;};
+  for(const path of full.artifacts as string[])expect(readFileSync(map(path))).toEqual(readFileSync(path));
+},180000);
+
+test("artifact byte mismatches block successful commands",async()=>{
+  const run=setup([{id:"a",agent:"command",host:"mini",command:["true"],artifacts:["out.txt"]}],{mini:host("mini")});
+  Object.assign(run.steps.a,{status:"running",host:"mini",startedAt:Date.now(),job:{id:`${run.id}-a`,phase:"running",commit:"c1",tree:"t1",cwd:"."}});
+  const rt=router(),body="ok";
+  const fake={name:"mini",gitUrl:()=>"",gitEnv:()=>({}),call:async()=>({state:"exited",exit:{code:0,finishedAt:1},spec:{commit:"c1",tree:"t1",argv:["true"],artifacts:["out.txt"]},artifacts:{files:[{path:"out.txt",sha256:createHash("sha256").update(body).digest("hex"),bytes:999}],missing:[]}}),
+    fetch:async(_op:string,input:any,path:string)=>{writeFileSync(path,input.kind==="log"?"":body);}};
+  (rt as any).links.set(`${run.id}:mini`,fake);await rt.pollCommand(run,run.workflow.steps[0]);
+  expect(run.steps.a.status).toBe("blocked");const result=resolveResult(run,"a",run.steps.a.result!) as any;
+  expect(result.details.artifactProblems).toContain("out.txt: size mismatch after transfer");expect(result.details.artifactFiles).toEqual([]);
+});
+
+test("receipt storage failures retain the exited job and recover without a new start",async()=>{
+  const run=setup([{id:"a",agent:"command",host:"mini",command:["true"]}],{mini:host("mini")});
+  Object.assign(run.steps.a,{status:"running",host:"mini",startedAt:Date.now(),job:{id:`${run.id}-a`,phase:"running",commit:"c1",tree:"t1",cwd:"."}});
+  const fake={name:"mini",gitUrl:()=>"",gitEnv:()=>({}),call:async(op:string)=>{expect(op).toBe("job-status");return{state:"exited",exit:{code:0,finishedAt:1},spec:{commit:"c1",tree:"t1",argv:["true"],artifacts:[]},artifacts:{files:[],missing:[]}};},fetch:async(_op:string,_input:any,path:string)=>{writeFileSync(path,"completed");}};
+  const protocol=join(run.dir,".protocol");rmSync(protocol,{recursive:true,force:true});writeFileSync(protocol,"owned conflicting file");
+  const rt=router();(rt as any).links.set(`${run.id}:mini`,fake);
+  await expect(rt.pollCommand(run,run.workflow.steps[0])).rejects.toThrow("cannot collect exited job");
+  expect(run.steps.a.status).toBe("running");expect(run.steps.a.job!.phase).toBe("exited");expect(run.steps.a.result).toBeUndefined();expect(run.steps.a.error).toContain("without rerunning");
+  const stored=JSON.parse(readFileSync(join(run.dir,"run.json"),"utf8"));expect(stored.steps.a.error).toContain("cannot collect exited job");
+  rmSync(protocol);const restored=loadRun(run.id),recovered=router();(recovered as any).links.set(`${restored.id}:mini`,fake);await recovered.pollCommand(restored,restored.workflow.steps[0]);
+  expect(restored.steps.a.status).toBe("done");expect(restored.steps.a.job!.phase).toBe("collected");expect(restored.steps.a.error).toBeUndefined();
+});
+
+test("collection reuses only verified regular artifacts and refetches changed files or symlinks",async()=>{
+  for(const variant of ["verified","changed","symlink"]){
+    const run=setup([{id:"a",agent:"command",host:"mini",command:["true"],artifacts:["out.txt"]}],{mini:host("mini")});
+    Object.assign(run.steps.a,{status:"running",host:"mini",startedAt:Date.now(),job:{id:`${run.id}-a`,phase:"exited",commit:"c1",tree:"t1",cwd:"."}});
+    const target=join(run.dir,"a","artifacts","out.txt");mkdirSync(join(run.dir,"a","artifacts"),{recursive:true});
+    const outside=join(base,"owned-outside-"+variant);writeFileSync(outside,"ok");
+    if(variant==="symlink")symlinkSync(outside,target);else writeFileSync(target,variant==="changed"?"no":"ok");
+    let artifactFetches=0;
+    const fake={name:"mini",gitUrl:()=>"",gitEnv:()=>({}),call:async()=>({state:"exited",exit:{code:0,finishedAt:1},spec:{commit:"c1",tree:"t1",argv:["true"],artifacts:["out.txt"]},artifacts:{files:[{path:"out.txt",sha256:createHash("sha256").update("ok").digest("hex"),bytes:2}],missing:[]}}),
+      fetch:async(_op:string,input:any,path:string)=>{if(input.kind==="artifact")artifactFetches++;writeFileSync(path+".incoming",input.kind==="log"?"complete":"ok");renameSync(path+".incoming",path);}};
+    const rt=router();(rt as any).links.set(`${run.id}:mini`,fake);await rt.pollCommand(run,run.workflow.steps[0]);
+    expect(run.steps.a.status).toBe("done");expect(artifactFetches).toBe(variant==="verified"?0:1);expect(readFileSync(target,"utf8")).toBe("ok");expect(readFileSync(outside,"utf8")).toBe("ok");
+  }
 });

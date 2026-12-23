@@ -58,6 +58,12 @@ sflow start --task "Add a login screen" --write
 
 There is no implicit default: until you run `template use`, `start` needs `--template <name>` (for example `--template builtin:dev`) and lists the available templates when it is missing. Templates support arbitrary workflow DAGs, per-role models/instructions, typed task parameters and bounded review/fix rounds. Explicit CLI fields override project defaults, then global defaults, then template fields. `start` shows each field's source; writing still requires `--write` for that task. Existing `init` and `run workflow.json` ignore defaults. See [the complete template guide](docs/templates.md) for management, scope resolution, import/export, parameter rules, skill use and frozen run snapshots.
 
+`sflow validate workflow.json` keeps the complete resolved workflow JSON on stdout.
+Use `sflow validate workflow.json --summary` for a text plan with bounded command
+previews, exact-argv hashes for abbreviated commands, and artifact counts. It
+validates without starting a run. Omit `--summary` when reviewing full arguments;
+the summary does not replace that review.
+
 ## Run
 
 ```sh
@@ -161,7 +167,12 @@ carry status, summary and SHA-256 references. The driver checks the file/hash
 before accepting completion. Small dependency results stay inline; larger ones
 use references, and wide fan-in uses one manifest. A reviewer must inspect full
 results and artifacts before reaching a conclusion. `status` prints summaries;
-`result` reads one complete verified report on demand.
+`result` reads one complete verified report on demand. Driver-generated command receipts can
+retain large artifact indexes (up to 64 MiB) in those files; agent report limits stay unchanged.
+When a large command result starts with its exact workflow argv, the dependency reference summary shows the recorded host/exit outcome first and adds the workflow argv hash. The complete original receipt remains in its verified result file; small results and unrecognized legacy summaries keep their existing form.
+Receipt reads verify hash and byte count. If saving a command receipt fails, the exited job
+remains recoverable with `resume`, without repeating its command. `when` / `expect` paths
+address object fields; array indexes and array `length` are not traversed.
 
 `stats` reports message counts and bytes forwarded as task/dependency context.
 These are local traffic measurements, not billed tokens or proof of cache hits.

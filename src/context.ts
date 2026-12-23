@@ -12,21 +12,38 @@ export function prefixGroup(step: Step): string | undefined {
   if (step.policy !== "read-only") return undefined;
   return createHash("sha256").update(JSON.stringify([step.agent, step.model ?? "configured-default", step.policy])).digest("hex").slice(0, 12);
 }
-function preview(text: string): string {
+function preview(text: string, limit = SUMMARY_BYTES): string {
   const bytes = Buffer.from(text);
-  if (bytes.length <= SUMMARY_BYTES) return text;
-  let end = SUMMARY_BYTES; while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  if (bytes.length <= limit) return text;
+  let end = limit; while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
   return bytes.subarray(0, end).toString("utf8") + "…";
+}
+function dependencySummary(run: Run, id: string, result: Record<string, unknown>): string {
+  const text = String(result.summary ?? "");
+  const step = run.workflow?.steps.find(step => step.id === id);
+  // Generated command receipts start with the exact declared argv. In a bounded
+  // dependency preview that prefix can hide the observed host and exit entirely.
+  // Leave the immutable report untouched and put its existing outcome first.
+  if (step?.agent === "command" && step.command?.length && Buffer.byteLength(text) > SUMMARY_BYTES) {
+    const argv = step.command.join(" ");
+    if (text.startsWith(`${argv} on `)) {
+      const hash = createHash("sha256").update(JSON.stringify(step.command)).digest("hex");
+      const identity = `\nworkflow argv sha256 ${hash}`;
+      return preview(text.slice(argv.length).trimStart(), SUMMARY_BYTES - Buffer.byteLength(identity)) + identity;
+    }
+  }
+  return preview(text);
 }
 export function resultReference(run: Run, id: string) {
   const stored = run.steps[id].result;
   if (!stored) throw new Error(`missing result: ${id}`);
   const result = resolveResult(run, id, stored);
-  if (stored.fullResultFile) return { status: result.status, summary: preview(String(result.summary ?? "")),
+  const summary = dependencySummary(run, id, result);
+  if (stored.fullResultFile) return { status: result.status, summary,
     resultFile: stored.fullResultFile, sha256: stored.sha256, bytes: stored.bytes };
   const body = JSON.stringify(result) + "\n", path = join(run.dir, `${id}-result.json`);
   writeFileSync(path, body, { mode: 0o600 });
-  return { status: result.status ?? run.steps[id].status, summary: preview(String(result.summary ?? "")),
+  return { status: result.status ?? run.steps[id].status, summary,
     resultFile: path, sha256: createHash("sha256").update(body).digest("hex"), bytes: Buffer.byteLength(body) };
 }
 export function buildTask(run: Run, step: Step): TaskEvent {

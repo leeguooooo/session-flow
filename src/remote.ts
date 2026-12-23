@@ -27,7 +27,7 @@ function freeGB(path: string): number {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const s = statfsSync(path); return (Number(s.bavail) * Number(s.bsize)) / 1e9;
 }
-function jobDir(id: string) { if (!JOB.test(id)) throw new Error("invalid job id"); return join(dataHome(), "jobs", id); }
+function jobDir(id: string, home = dataHome()) { if (!JOB.test(id)) throw new Error("invalid job id"); return join(home, "jobs", id); }
 function readJSON(path: string): any { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } }
 function alive(pid: unknown): boolean {
   if (typeof pid !== "number" || pid < 2) return false;
@@ -229,8 +229,8 @@ export async function jobExec(id: string) {
   await clean();
   await finish(result);
 }
-export function jobStatus(input: any) {
-  const dir = jobDir(input?.jobId);
+export function jobStatus(input: any, home?: string) {
+  const dir = jobDir(input?.jobId, home);
   if (!existsSync(dir)) return { state: "missing" };
   const tomb = readJSON(join(dir, "tombstone.json"));
   if (tomb) return { state: "removed", exit: tomb.exit, error: "this job finished and its records were removed by sflow hosts gc" };

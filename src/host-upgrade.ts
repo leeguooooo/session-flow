@@ -84,13 +84,13 @@ export async function upgradeHosts(target: string, names: string[], apply: boole
       if (!["darwin", "linux"].includes(h.platform) || !["arm64", "x64"].includes(h.arch)) throw new Error(`unsupported host ${h.platform}/${h.arch}`);
       installHostScript(config, target); // Validate paths/version even for a plan.
       const busy = [...h.slots.map(s => s.owner), ...await io.activity(config, !newer("0.7.0", h.version))];
-      if (busy.length) { row.status = "busy"; row.detail = busy.join("; "); continue; }
+      if (busy.length) { row.status = "busy"; row.detail = brief(busy); continue; }
       row.status = "available";
       if (!apply) continue;
       // A plan is not permission to interrupt a worker that started since it was read.
       h = await io.hello(name, config);
       const recheck = [...h.slots.map(s => s.owner), ...await io.activity(config, !newer("0.7.0", h.version))];
-      if (h.version !== row.current || recheck.length) { row.status = "busy"; row.detail = recheck.join("; ") || "installation changed since the check"; continue; }
+      if (h.version !== row.current || recheck.length) { row.status = "busy"; row.detail = brief(recheck) || "installation changed since the check"; continue; }
       installing = true;
       await io.install(config, target);
       const after = await io.hello(name, config);
@@ -104,6 +104,8 @@ export async function upgradeHosts(target: string, names: string[], apply: boole
   }
   return rows;
 }
+// Enough to act on; a host with dozens of old records must not fill the screen.
+const brief = (busy: string[]) => busy.slice(0, 3).join("; ") + (busy.length > 3 ? `; and ${busy.length - 3} more` : "");
 export function hostUpdateFailed(rows: HostUpdate[]) {
   return rows.some(r => ["busy", "failed", "uncertain"].includes(r.status));
 }

@@ -392,7 +392,12 @@ updates and verifies the local binary first, then hands host alignment to that N
 executable. A failed local install never starts host updates. `sflow hosts upgrade
 [name...] [--check] [--json]` targets the current driver's exact version, not latest.
 
-Before replacement, local unresolved run/team records block the local upgrade.
+Before replacement, anything local records still have alive blocks the local upgrade:
+a driver process, a tmux session (found by its socket, or by the process list when the
+socket file is gone), a command job, or a job or agent session on another host, which is
+asked read-only. A record's status alone never blocks: an old blocked or cancelled run
+with nothing alive is history. What cannot be checked (an unreachable host, an unreadable
+record) still blocks, with how to resolve it. No record is changed.
 For each host the updater reads hello, the complete run inventory and (on 0.7+)
 team members. Occupied slots, unresolved runs, live drivers, open members or
 unreadable inventories skip that host. Activity is rechecked before applying.

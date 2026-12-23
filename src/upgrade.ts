@@ -1,11 +1,12 @@
 // use-family upgrade convention (leeguooooo/plugins docs/upgrade.md): `sflow upgrade`,
 // a daily "new version" notice on stderr, and refreshing every copy of the skill.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { upgradeHosts, hostUpdateFailed, renderHostUpdates } from "./host-upgrade";
 import { skillPaths } from "./skill";
+import { localUpgradeBlockers, renderBlockers } from "./upgrade-blockers";
 
 export const REPO = "leeguooooo/session-flow";
 export const PLUGIN_ID = "sflow@leeguooooo-plugins";
@@ -105,48 +106,22 @@ export function refreshSkills(copies: SkillCopy[]): string[] {
   });
 }
 
-// These are conservative record checks, not proof that a process has completed.
-// Pending/uncertain records require an explicit user decision before replacing the helper.
-export function localUpgradeBlockers(env: NodeJS.ProcessEnv): string[] {
-  const home = env.SFLOW_HOME ?? join(env.HOME || homedir(), ".local/state/session-flow"), busy: string[] = [];
-  for (const [kind, file] of [["runs", "run.json"], ["teams", "team.json"]]) {
-    const dir = join(home, kind);
-    if (!existsSync(dir)) continue;
-    for (const id of readdirSync(dir)) {
-      if (!existsSync(join(dir, id, file))) continue;
-      try {
-        const record = JSON.parse(readFileSync(join(dir, id, file), "utf8"));
-        if (kind === "runs") {
-          if (!record.steps || typeof record.steps !== "object") throw new Error("invalid run record");
-          let driverLive = false;
-          try { const pid = Number(readFileSync(join(dir, id, "driver.lock"), "utf8")); if (Number.isSafeInteger(pid) && pid > 1) { process.kill(pid, 0); driverLive = true; } }
-          catch (e) { driverLive = (e as NodeJS.ErrnoException).code === "EPERM"; }
-          if (driverLive || !["done", "cancelled"].includes(record.status) || Object.values(record.steps ?? {}).some((s: any) => ["active", "retained"].includes(s.lifecycle))) busy.push(`run ${id} (${record.status})`);
-        } else {
-          if (!record.members || typeof record.members !== "object") throw new Error("invalid team record");
-          if (Object.values(record.members).some((m: any) => m.status !== "closed")) busy.push(`team ${id}`);
-        }
-      } catch { busy.push(`unreadable ${kind}/${id}`); }
-    }
-  }
-  return busy;
-}
 export async function upgrade(current: string, mode: "install" | "check" | "json", env: NodeJS.ProcessEnv = process.env, withHosts = false): Promise<number> {
   const latest = await fetchLatest(env);
   const skills = detectSkills(env, env.HOME || homedir());
   const target = "version" in latest && newer(latest.version, current) ? latest.version : current;
-  const localBusy = newer(target, current) ? localUpgradeBlockers(env) : [];
+  const localBusy = newer(target, current) ? await localUpgradeBlockers(env) : [];
   const hosts = withHosts && mode !== "install" && "version" in latest ? await upgradeHosts(target, [], false) : undefined;
   if (mode === "json") {
     console.log(JSON.stringify({ name: "sflow", current, latest: "version" in latest ? latest.version : null,
       update_available: "version" in latest && newer(latest.version, current), skills,
-      ...(withHosts ? { target, localBusy, hosts } : {}), ...("error" in latest ? { error: latest.error } : {}) }, null, 2));
+      ...(withHosts || localBusy.length ? { target, localBusy: localBusy.map(b => `${b.what}: ${b.why}; ${b.fix}`) } : {}), ...(withHosts ? { hosts } : {}), ...("error" in latest ? { error: latest.error } : {}) }, null, 2));
     return "error" in latest || localBusy.length || (hosts && hostUpdateFailed(hosts)) ? 2 : 0;
   }
   if ("error" in latest) { console.error(`sflow: could not check the latest release: ${latest.error}`); return 2; }
   if (mode === "check") {
     console.log(newer(target, current) ? `sflow ${current} -> ${target}` : `sflow ${current} is up to date`);
-    if (localBusy.length) console.log(`local upgrade blocked: ${localBusy.join("; ")}; finish or explicitly stop them first`);
+    if (localBusy.length) console.log(["local upgrade blocked", ...renderBlockers(localBusy)].join("\n"));
     if (hosts) console.log(renderHostUpdates(hosts).join("\n"));
     return localBusy.length || (hosts && hostUpdateFailed(hosts)) ? 2 : 0;
   }
@@ -156,7 +131,7 @@ export async function upgrade(current: string, mode: "install" | "check" | "json
     const rows = await upgradeHosts(current, [], true);
     console.log(renderHostUpdates(rows).join("\n")); return hostUpdateFailed(rows) ? 2 : 0;
   }
-  if (localBusy.length) { console.error(`sflow: not upgrading while these records remain unresolved: ${localBusy.join("; ")}; finish or explicitly stop them first`); return 2; }
+  if (localBusy.length) { console.error(["sflow: not upgrading", ...renderBlockers(localBusy)].join("\n")); return 2; }
   const argv = env.SFLOW_UPGRADE_INSTALLER ? ["sh", env.SFLOW_UPGRADE_INSTALLER] : ["sh", "-c", `curl -fsSL https://raw.githubusercontent.com/${REPO}/v${target}/install.sh | sh`];
   const run = spawnSync(argv[0], argv.slice(1), { stdio: "inherit", env: { ...env, SFLOW_VERSION: target } });
   if (run.status !== 0) { console.error(`sflow: installer failed (${argv.join(" ")})`); return 2; }

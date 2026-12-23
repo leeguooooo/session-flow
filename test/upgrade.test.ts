@@ -120,20 +120,6 @@ test("daily notice goes to stderr from the cache and stays quiet where it should
   } finally { rmSync(cache, { recursive: true, force: true }); }
 });
 
-test("local upgrade blockers preserve unresolved jobs and team sessions", () => {
-  const { localUpgradeBlockers } = require("../src/upgrade") as typeof import("../src/upgrade");
-  const dir = mkdtempSync(join(tmpdir(), "sf-upgrade-state-"));
-  try {
-    for (const path of ["runs/a", "teams/t"]) mkdirSync(join(dir, path), { recursive: true });
-    writeFileSync(join(dir, "runs/a/run.json"), JSON.stringify({ status: "blocked", steps: {} }));
-    writeFileSync(join(dir, "teams/t/team.json"), JSON.stringify({ members: { rev: { status: "uncertain" } } }));
-    expect(localUpgradeBlockers({ SFLOW_HOME: dir })).toEqual(["run a (blocked)", "team t"]);
-    writeFileSync(join(dir, "runs/a/run.json"), JSON.stringify({ status: "done", steps: {} }));
-    writeFileSync(join(dir, "teams/t/team.json"), JSON.stringify({ members: { rev: { status: "closed" } } }));
-    expect(localUpgradeBlockers({ SFLOW_HOME: dir })).toEqual([]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test("coordinated upgrade delegates hosts to the verified new binary and reports partial failure", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-upgrade-handoff-")), marker = join(dir, "called");
   const installer = join(dir, "install.sh");

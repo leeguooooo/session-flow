@@ -272,7 +272,7 @@ Approvals exist only where a workflow file has them; no preset or template adds 
 - `sflow retry` can give a failed step to the same session again.
 - A step behind an approval is not sent before you approve. The approval page names the session, but does not list or watch the files of a session that worked earlier.
 
-Look at such a session with `ocs peek <id>`. Runs with these steps need this version of sflow or later to read.
+Look at such a session with `ocs peek <id>`. A run with these steps can only be read by sflow 0.13.0 or later; older versions report `invalid run record` and leave it unchanged.
 
 ## Change the steps of a run under way
 

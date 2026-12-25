@@ -127,6 +127,7 @@ terminal by the user accepts typed answers to prompts; one you start in the
 background does not, so answer through `sflow answer` as below. Then watch it:
 
 ```sh
+sflow board [<run-id>] --json        # all open runs: working, waiting for whom, stuck, and the next command
 sflow runs [--cwd <project>]         # recent runs, newest first, when the run id is lost
 sflow status <run-id>                # per-step status and short summaries
 sflow result <run-id> <step-id>      # one complete, hash-verified result
@@ -135,6 +136,10 @@ sflow answer <run-id> <step-id> <prompt-id> <n>   # pick option n of a waiting p
 sflow stats <run-id>                 # message counts and forwarded bytes
 sflow review <run-id>                # per step: what was reported, what sflow saw in worktrees, what is left
 ```
+
+When the user asks how things stand, run `sflow board` and tell them in their words: first what
+waits for them, then what is stuck, then the rest. The `next` commands in `--json` are for you to
+run, not for the user to type; the rules for answering and retrying below still apply to them.
 
 Any `<run-id>` may be an unambiguous prefix; if several runs match, the error lists them: ask
 the user which one rather than picking. Poll `status` at a sensible interval (a minute or more), not in a tight loop.

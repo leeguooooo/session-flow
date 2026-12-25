@@ -8,10 +8,11 @@ import { OcsTransport } from "./ocs";
 import { TmuxRuntime, claudeSkipsPermissions, SKIP_PERMISSIONS_NOTICE } from "./runtime";
 import { drive, reconcile } from "./engine";
 import { workerTask, workerReport, plainReport } from "./worker";
-import { listRuns, filterRuns, renderRuns, resolveRunId } from "./runs";
+import { driverLive, listRuns, filterRuns, renderRuns, resolveRunId } from "./runs";
 import { checked } from "./process";
 import { attemptOf } from "./attempts";
 import { describeRetry, finishRetries, retryStep } from "./retry";
+import { boardRun, openBoard, renderBoard, type Board } from "./board";
 import { runMetrics } from "./metrics";
 import { resolveResult } from "./results";
 import { preflight, requiredTools } from "./preflight";
@@ -103,6 +104,8 @@ sflow retry <run-id> <step-id> [--note "…"] [--from start|last]
                                      run one failed step again and continue; finished steps, the old
                                      attempt and its edits are kept. Refusals say what to check first
 sflow review <run-id> [--json]        what each step reported, what sflow saw, what is left to do
+sflow board [run-id | --cwd dir] [--json]  open runs at a glance: who works, who waits for whom,
+                                     what is stuck; --json adds the next command for each
 sflow runs [--cwd dir] [--status s] [--json]  list recent runs (newest first) to find a run id
 sflow status <run-id>                reconcile explicit worker reports, print JSON
                                      (any command taking <run-id> accepts an unambiguous prefix)
@@ -226,6 +229,15 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     const unlock = lockRun(run);
     try { await driveWatched(run, mode, viewKind); } finally { unlock(); }
     print(publicRun(run)); if (run.status !== "done") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; } return;
+  }
+  if (cmd === "board") {
+    const list = args.slice(1), at = list.indexOf("--json"), json = at >= 0; if (json) list.splice(at, 1);
+    const cwd = takeFlag(list, "--cwd"), id = list.shift();
+    if (list.length || id?.startsWith("-") || (id && cwd)) throw new Error("board [run-id | --cwd dir] [--json]");
+    let board: Board;
+    if (id) { const run = loadRun(resolveRunId(id)); board = { runs: [await boardRun(run, driverLive(run.dir), runtime)], older: 0, unreadable: [] }; }
+    else board = await openBoard(runtime, { cwd });
+    if (json) print(board); else console.log(renderBoard(board, detectLang()).join("\n")); return;
   }
   if (cmd === "runs") {
     const flags = args.slice(1), opts: { cwd?: string; status?: string; limit?: number } = {};

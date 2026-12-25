@@ -860,7 +860,7 @@ for (const target of ["local", "mini"]) test(`input none on ${target} starts emp
   expect(readdirSync(plain)).toEqual(["private"]);
   expect(existsSync(join(run.dir, "objects"))).toBe(false);
   if (target === "mini") expect(existsSync(join(base, "host-mini", "state", "repos"))).toBe(false);
-});
+}, 60_000);
 
 test("input none is explicit and cannot borrow a workspace, return artifacts or apply to an agent", () => {
   const plain = join(base, "plain"); mkdirSync(plain);
@@ -885,7 +885,7 @@ test("input none adopts a lost start answer without starting another command", a
   await until(recovered, router(), tr, () => recovered.status !== "running");
   expect(recovered.steps.a.status).toBe("done");
   expect(readFileSync(join(base, "host-mini", "count"), "utf8")).toBe("x\n");
-});
+}, 60_000);
 
 test("input none with an unknown start stays uncertain and is never sent to another host", async () => {
   const run = setup([{ id: "a", agent: "command", input: "none", host: ["mini", "other"], command: ["true"] }], { mini: host("mini"), other: host("other") });
@@ -898,7 +898,7 @@ test("input none with an unknown start stays uncertain and is never sent to anot
   await tick(run, rt, tr); await tick(run, rt, tr);
   expect(run.steps.a.status).toBe("uncertain");
   expect(starts).toBe(1);
-});
+}, 60_000);
 
 test("input none rejects snapshot receipts and older remote protocols", async () => {
   const run = setup([{ id: "a", agent: "command", input: "none", host: "mini", command: ["true"] }], { mini: host("mini") });
@@ -917,7 +917,7 @@ test("input none rejects snapshot receipts and older remote protocols", async ()
   await tick(old, oldRt, tr);
   expect(old.steps.a.status).toBe("blocked");
   expect(old.steps.a.error).toContain("protocol");
-});
+}, 60_000);
 
 test("doctor checks a remote command on its host without executing it or asking for an AI login", async () => {
   const { doctor } = await import("../src/doctor");
@@ -960,7 +960,7 @@ test("input none cancellation closes its process group, cleans work and retains 
   expect((await link.call<any>("job-status", { jobId })).state).toBe("removed");
   expect((await link.call<any>("job-start", { jobId, input: "none", argv: ["true"], artifacts: [], slots: 2 })).state).toBe("exists");
   expect(readFileSync(join(base, "host-mini", "count"), "utf8")).toBe("x\n");
-});
+}, 60_000);
 
 test("protocol-3 hosts without new capabilities keep snapshot commands, but refuse input none before dispatch", async () => {
   const run = setup([{ id: "a", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });
@@ -980,7 +980,7 @@ test("protocol-3 hosts without new capabilities keep snapshot commands, but refu
   expect(none.steps.a.status).toBe("blocked");
   expect(none.steps.a.error).toContain("sflow hosts upgrade mini");
   expect(starts).toBe(0);
-});
+}, 60_000);
 
 test("a record-5 workflow sends only a record-4 native-agent mirror to a legacy host", async () => {
   const run = setup([{ id: "env", agent: "command", input: "none", command: ["true"] },

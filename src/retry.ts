@@ -13,6 +13,7 @@ import { DEPENDENCY_BLOCKED, SLOTS_BLOCKED } from "./engine";
 import { freeze, privateEnv } from "./gitsync";
 import { checked, command } from "./process";
 import { saveRun } from "./store";
+import { reopenApprovals } from "./human";
 import { observedProject } from "./workspace";
 import { isNative } from "./types";
 import type { AttemptRecord, Run, SessionRuntime, Source, Step, StepState } from "./types";
@@ -114,7 +115,7 @@ async function worktreeSource(run: Run, step: Step, from: "start" | "last", agai
   return { from, hadWorktree, source };
 }
 
-export interface RetryReport { step: string; attempt: number; from?: "start" | "last"; kept: AttemptRecord; warnings: string[] }
+export interface RetryReport { step: string; attempt: number; from?: "start" | "last"; kept: AttemptRecord; warnings: string[]; asksAgain: string[] }
 // The caller holds the run's driver lock and has loaded the record under it.
 export async function retryStep(run: Run, id: string, o: RetryOptions, runtime: SessionRuntime, processes?: () => Promise<string>): Promise<RetryReport> {
   const finished = await finishRetries(run);
@@ -171,12 +172,15 @@ async function finishRetry(run: Run, step: Step): Promise<RetryReport> {
     ...(!s.start && intent.from === "last" ? { startError: s.startError ?? "the step began under an older sflow" } : {}),
     ...(intent.source ? { prepared: true } : {}), ...(intent.from === "last" && !intent.source ? { acceptCheckout: true } : {}),
     ...(intent.from || intent.note ? { retried: { ...(intent.from ? { from: intent.from } : {}), ...(intent.note ? { note: intent.note } : {}) } } : {}) };
+  // In the same write, so the new attempt can never start on the approval the old one used up.
+  if (s.again) run.steps[id].again = s.again;
+  const asksAgain = reopenApprovals(run, step, s, intent.note);
   for (const other of run.workflow.steps) {
     const o = run.steps[other.id];
     if (o.status === "blocked" && o.startedAt === undefined && (o.error === SLOTS_BLOCKED || (o.error === DEPENDENCY_BLOCKED && dependsOn(run, other, id)))) { o.status = "pending"; delete o.error; }
   }
   run.status = "running"; saveRun(run);
-  return { step: id, attempt: next, from: intent.from, kept: record, warnings: [] };
+  return { step: id, attempt: next, from: intent.from, kept: record, warnings: [], asksAgain };
 }
 // The new worktree, at the path the old one had: earlier results and later prompts name that path.
 async function layOut(run: Run, step: Step, wt: string, branch: string, source: Source) {
@@ -210,5 +214,6 @@ export function describeRetry(run: Run, r: RetryReport): string[] {
   return [`${r.step}: attempt ${r.attempt} starts; finished steps are kept`,
     `  attempt ${r.kept.attempt} (${r.kept.status}) is kept in ${r.kept.dir}${r.kept.branch ? `, branch ${r.kept.branch}` : ""}`,
     ...(r.from === "start" ? ["  it works in a new copy of the files as they were before the step first began"] : r.from === "last" ? [r.kept.worktree ? "  it works in a new copy that includes the previous attempt's edits" : "  it continues in your checkout as it is now"] : []),
+    ...r.asksAgain.map(a => `  ${a}: the user is asked again first; an approval covers one execution, and ${r.step} had already started`),
     ...r.warnings.map(w => `  warning: ${w}`)];
 }

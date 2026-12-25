@@ -179,7 +179,7 @@ Never add bypass flags, and never set `SFLOW_CLAUDE_SKIP_PERMISSIONS` yourself: 
 
 With `--progress json`, a `waiting` event says who is waited for (`for`: `user` or `person`) and what to do. `sflow board` shows the same later.
 
-- Approval: tell the user once, in one sentence, what is waiting and that its tab is open. If there is no tab, give them the `sflow view` command for their own terminal. **Only the user decides.** Never type the number for them, open the page yourself, imitate a terminal, or edit the run's files, also when they told you "yes" in this conversation: ask them to enter it on the page. If they reject, stop and ask what they want changed; ask again with `sflow retry` only when they say so.
+- Approval: tell the user once, in one sentence, what is waiting and that its tab is open. If there is no tab, give them the `sflow view` command for their own terminal. **Only the user decides.** Never type the number for them, open the page yourself, imitate a terminal, or edit the run's files, also when they told you "yes" in this conversation: ask them to enter it on the page. If they reject, stop and ask what they want changed; ask again with `sflow retry` only when they say so. One approval covers one execution: retrying a step that had already started after an approval asks the user again, so tell them why it failed and what you changed (`--note` appears on the page).
 - Person: pass the request on if the user wants you to. When the owner has answered, `sflow mark <run-id> <step-id> done|failed --summary "what they did" --source "where they said so"`. Record only an answer you have seen, never a guess or silence. Someone's yes is not an approval by the user.
 - Do not remind them again and again; the run waits without a time limit.
 

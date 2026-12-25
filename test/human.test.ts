@@ -89,6 +89,33 @@ test("a rejection stops what follows and keeps the reason; retry asks again and 
   expect(run.steps.approve).toMatchObject({ status: "waiting", attempt: 2 }); expect(approvalLines(run, loadContent(run, "approve"), "1234", "en").join("\n")).toContain("Why it is asked again: it is tomorrow");
   expect(existsSync(join(run.dir, "approve.1", "decision.json"))).toBe(true); approve(run, "approve"); await tick(run, rt, ch); expect(run.steps.ship.status).toBe("starting");
 });
+test("one approval covers one execution: a step that had started asks again, one that had not does not", async () => {
+  const { run, rt, ch, wt } = await toApproval([...flow, { id: "note", dependsOn: ["approve"] }]); approve(run, "approve"); await tick(run, rt, ch); ch.done(run, "note", "codex-44444444"); await tick(run, rt, ch);
+  // Preparing the session failed, so no worker ever existed: the approval is still unused.
+  rt.live.delete("ship"); Object.assign(run.steps.ship, { status: "uncertain", uncertainty: "launch", error: "disk full" });
+  const unused = await retryStep(run, "ship", { inspected: "no session was made" }, rt, async () => ""); expect(unused.asksAgain).toEqual([]);
+  await tick(run, rt, ch); expect([run.steps.approve.status, run.steps.ship.status]).toEqual(["done", "starting"]); expect(rt.started.filter(s => s === "ship").length).toBe(2);
+  // Now it ran and failed half-way.
+  Object.assign(run.steps.ship, { status: "failed", launchedAt: Date.now(), result: { status: "failed", summary: "half of it went out" } }); await tick(run, rt, ch);
+  const used = await retryStep(run, "ship", { note: "the server is back" }, rt, async () => ""); expect(used.asksAgain).toEqual(["approve"]);
+  // The old decision is still on disk; it must not answer the new question, also after a crash here.
+  const again = loadRun(run.id); for (let i = 0; i < 3; i++) await tick(again, rt, ch);
+  expect([again.steps.approve.status, again.steps.ship.status, again.steps.note.status]).toEqual(["waiting", "pending", "done"]); expect(rt.started.filter(s => s === "ship").length).toBe(2);
+  const c = loadContent(again, "approve"); expect(c.next.map(n => n.id)).toEqual(["ship"]); const page = approvalLines(again, c, "1234", "zh").join("\n");
+  for (const part of ["上次批准后，ship执行失败了，要再执行一次", "失败原因：half of it went out", "这次改了什么：the server is back"]) expect(page).toContain(part);
+  // Rejected, asked once more: the page still says that it already ran.
+  approve(again, "approve", "failed"); await tick(again, rt, ch); await retryStep(again, "approve", {}, rt, async () => ""); await tick(again, rt, ch); expect(loadContent(again, "approve").again?.[0].why).toBe("half of it went out");
+  approve(again, "approve"); await tick(again, rt, ch); expect([again.steps.approve.status, again.steps.ship.status]).toEqual(["done", "starting"]); void wt;
+});
+test("a command that found no machine keeps its approval; one that ran and failed needs a new one", async () => {
+  const { run, rt, ch } = await toApproval([flow[0], flow[1], { id: "ship", agent: "command", command: ["false"], dependsOn: ["approve"] }]);
+  let answer: "error" | "run" = "error";
+  const commands = Object.assign(rt, { startCommand: async (r: Run, s: Step) => { const st = r.steps[s.id]; st.job = { id: "j", phase: answer === "error" ? "placing" : "collected" }; if (answer === "error") return { error: "no host can run this command" };
+    Object.assign(st, { status: "failed", result: { status: "failed", summary: "exit 1" } }); return { ok: true as const }; } });
+  approve(run, "approve"); await tick(run, commands, ch); expect(run.steps.ship.status).toBe("blocked");
+  answer = "run"; expect((await retryStep(run, "ship", {}, rt, async () => "")).asksAgain).toEqual([]); await tick(run, commands, ch); expect([run.steps.approve.status, run.steps.ship.status]).toEqual(["done", "failed"]);
+  expect((await retryStep(run, "ship", {}, rt, async () => "")).asksAgain).toEqual(["approve"]); await tick(run, commands, ch); expect([run.steps.approve.status, run.steps.ship.status]).toEqual(["waiting", "pending"]);
+});
 test("the page says in plain words what is approved and how; only the shown number approves", async () => {
   const { run } = await toApproval([flow[0], { ...flow[1], prompt: "Publish?\x1b[2J" }, { id: "ship", agent: "command", command: ["deploy", "--to", "prod env"], prompt: "x", dependsOn: ["approve"] }]);
   const zh = approvalLines(run, loadContent(run, "approve"), "4821", "zh").join("\n");

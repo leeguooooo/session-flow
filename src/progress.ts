@@ -158,7 +158,7 @@ export class Progress {
     let content: ReturnType<typeof loadContent> | undefined;
     if (approval) try { content = loadContent(this.run, step.id); } catch { return; } // being written; next look
     this.waiting.set(step.id, key); this.changedAt = Date.now();
-    this.emit({ type: "waiting", step: step.id, agent: step.agent, for: approval ? "user" : "person", ...(step.owner ? { owner: step.owner } : {}), request: step.prompt.slice(0, 1000), ...(s.error ? { detail: s.error } : {}),
+    this.emit({ type: "waiting", step: step.id, agent: step.agent, for: approval ? "user" : "person", ...(step.owner ? { owner: step.owner } : {}), request: step.prompt.slice(0, 1000), ...(s.error ? { detail: s.error } : {}), ...(s.again ? { again: s.again } : {}),
       next: approval ? `ask the user to approve in the step's tab, or in their own terminal: ${view}` : `${mark} --source "where they said so"` },
       approval ? `${step.id} is waiting for your approval` : `${step.id} is waiting for ${step.owner}`);
     if (this.mode !== "text") return;

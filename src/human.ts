@@ -17,12 +17,14 @@ import { nudge } from "./pace";
 import { command } from "./process";
 import { resolveResult } from "./results";
 import { atomicWrite } from "./store";
-import { isHuman, isNative, type Run, type Step } from "./types";
+import { isHuman, isNative, type Executed, type Run, type Step, type StepState } from "./types";
 
 export interface ApprovedWorkspace { step: string; path: string; inPlace?: true; base: string; tree: string; commit: string; changes: string[] }
 // Everything the user is shown. Its hash is what a decision is about.
 export interface ApprovalContent {
   step: string; attempt: number; request: string; note?: string;
+  // What already ran on an earlier approval and is to run once more.
+  again?: Executed[];
   results: { step: string; status: string; summary: string; sha256: string }[];
   workspaces: ApprovedWorkspace[];
   next: { id: string; agent: string; command?: string[]; prompt?: string; cwd: string; writes?: true; host?: string[]; person?: string }[];
@@ -43,11 +45,11 @@ const rootOf = (run: Run, step: Step) => stepOf(run, workspaceRoot(run.workflow.
 // `known` is the approved content: a working directory that steps after the approval have begun to
 // change is no longer compared, because those changes are what was approved.
 export async function approvalContent(run: Run, step: Step, known?: ApprovalContent): Promise<ApprovalContent> {
-  const before = ancestors(run, step.id), roots = new Map<string, Step>(), started = new Set<string>();
+  const approvedAt = run.steps[step.id].finishedAt ?? Infinity, before = ancestors(run, step.id), roots = new Map<string, Step>(), started = new Set<string>();
   for (const s of run.workflow.steps) if (s.policy === "workspace-write") {
     const root = rootOf(run, s);
     if (before.has(s.id) && run.steps[s.id].status !== "skipped") roots.set(root.id, root);
-    if (run.steps[s.id].startedAt !== undefined && ancestors(run, s.id).has(step.id)) started.add(root.id);
+    if ((run.steps[s.id].startedAt ?? -1) >= approvedAt && ancestors(run, s.id).has(step.id)) started.add(root.id);
   }
   const workspaces: ApprovedWorkspace[] = [];
   for (const root of roots.values()) {
@@ -61,12 +63,12 @@ export async function approvalContent(run: Run, step: Step, known?: ApprovalCont
     workspaces.push({ step: root.id, path, ...(root.inPlace ? { inPlace: true as const } : {}), base, tree: f.tree, commit: f.commit, changes: diff.stdout.split("\n").filter(Boolean) });
   }
   const note = run.steps[step.id].retried?.note;
-  return { step: step.id, attempt: attemptOf(run.steps[step.id]), request: step.prompt, ...(note ? { note } : {}),
+  return { step: step.id, attempt: attemptOf(run.steps[step.id]), request: step.prompt, ...(note ? { note } : {}), ...(run.steps[step.id].again ? { again: run.steps[step.id].again } : {}),
     results: step.dependsOn.map(id => {
       const s = run.steps[id], full = s.result ? resolveResult(run, id, s.result) : {};
       return { step: id, status: s.status, summary: String((full as { summary?: unknown }).summary ?? "").slice(0, 4000), sha256: hash(full) };
     }), workspaces,
-    next: run.workflow.steps.filter(s => s.dependsOn.includes(step.id)).map(s => ({ id: s.id, agent: s.agent, ...(s.command ? { command: s.command } : { prompt: s.prompt }), cwd: s.cwd,
+    next: known?.next ?? run.workflow.steps.filter(s => s.dependsOn.includes(step.id) && !["done", "skipped"].includes(run.steps[s.id].status)).map(s => ({ id: s.id, agent: s.agent, ...(s.command ? { command: s.command } : { prompt: s.prompt }), cwd: s.cwd,
       ...(s.policy === "workspace-write" ? { writes: true as const } : {}), ...(s.host ? { host: s.host } : {}), ...(s.owner ? { person: s.owner } : {}) })) };
 }
 // The hash the user's decision names. It covers the files, not the id of the snapshot that holds them.
@@ -75,6 +77,7 @@ export const contentHash = (c: ApprovalContent) => hash(c);
 // Asks: records what is asked and since when. A failure to record it is the step's, not the run's.
 export async function ask(run: Run, step: Step, why?: string): Promise<void> {
   const s = run.steps[step.id];
+  setAside(run, step.id);
   if (step.agent === "approval") {
     const content = await approvalContent(run, step);
     mkdirSync(join(run.dir, step.id), { recursive: true, mode: 0o700 }); atomicWrite(contentPath(run, step.id), content);
@@ -102,7 +105,7 @@ export async function settle(run: Run, step: Step): Promise<boolean> {
   catch { setAside(run, step.id); s.error = "an unreadable decision was set aside; please decide again"; return true; }
   if (d.attempt !== attemptOf(s) || (step.agent === "approval" && (d.via !== "terminal" || d.sha256 !== s.approval?.sha256))) { setAside(run, step.id); return true; }
   if (step.agent === "approval" && d.status === "done" && contentHash(await approvalContent(run, step)) !== s.approval!.sha256) {
-    setAside(run, step.id); await ask(run, step, CHANGED); return true;
+    await ask(run, step, CHANGED); return true;
   }
   s.status = d.status; s.finishedAt = d.at; delete s.error;
   s.result = { status: d.status, summary: d.summary, ...(step.agent === "approval" ? { approved: d.status === "done", contentSha256: d.sha256, terminal: d.tty } : { owner: step.owner, recordedBy: d.via === "session" ? "main session" : "a terminal", ...(d.source ? { source: d.source } : {}) }) };
@@ -114,9 +117,30 @@ export async function approvalStale(run: Run, step: Step): Promise<boolean> {
     const s = run.steps[id], approval = stepOf(run, id);
     if (approval.agent !== "approval" || s.status !== "done") continue;
     if (contentHash(await approvalContent(run, approval, loadContent(run, id))) === s.approval!.sha256) continue;
-    setAside(run, id); await ask(run, approval, CHANGED); return true;
+    await ask(run, approval, CHANGED); return true;
   }
   return false;
+}
+
+// Did this attempt really begin: a session was asked for, or a command was started? Waiting for a
+// machine, or failing while the directory was prepared, is not a beginning.
+export function executed(step: Step, s: StepState): boolean {
+  if (step.agent === "command") return !!s.job && !["placing", "sending"].includes(s.job.phase);
+  if (s.startedAt === undefined) return false;
+  return !(isNative(step) && s.uncertainty === "launch" && s.launchedAt === undefined);
+}
+// A retried step used up the approvals it ran on. Returns the approvals that will be asked again;
+// the caller saves the record.
+export function reopenApprovals(run: Run, step: Step, old: StepState, note?: string): string[] {
+  if (step.agent === "approval" || !executed(step, old)) return [];
+  const ids = step.dependsOn.filter(id => stepOf(run, id).agent === "approval" && run.steps[id].status !== "skipped");
+  for (const id of ids) {
+    const s = run.steps[id], entry: Executed = { step: step.id, attempt: attemptOf(old), status: old.status, why: String(old.result?.summary ?? old.error ?? "").slice(0, 1000), ...(note ? { note } : {}) };
+    // An approval still open has not been given since the earlier entries, so they stay on the page.
+    s.again = [...(s.status === "done" ? [] : s.again ?? []), entry];
+    s.status = "pending"; delete s.startedAt; delete s.finishedAt; delete s.result; delete s.error;
+  }
+  return ids;
 }
 
 // The decision is complete the moment its file exists, and the first one stands.
@@ -154,6 +178,11 @@ export function approvalLines(run: Run, c: ApprovalContent, code: string, lang: 
   const zh = lang === "zh", say = (z: string, e: string) => zh ? z : e, name = (id: string) => stepLabel(id, lang), lines: string[] = [];
   lines.push(say(`需要你批准：${name(c.step)}（${run.workflow.name}）`, `Your approval is needed: ${c.step} (${run.workflow.name})`), "");
   if (why === CHANGED) lines.push(say("注意：上次给你看的内容后来变了，请重新看一遍。", "Note: what you were shown has changed since. Please look again."), "");
+  for (const a of c.again ?? []) {
+    lines.push(a.status === "uncertain" ? say(`注意：上次批准后，${name(a.step)}已经执行过，结果不明，要再执行一次。`, `Note: ${a.step} already ran after your last approval and its outcome is unknown. It is to run once more.`)
+      : say(`注意：上次批准后，${name(a.step)}执行失败了，要再执行一次。`, `Note: ${a.step} ran after your last approval and failed. It is to run once more.`));
+    lines.push(...indent(say("失败原因：", "Reason: ") + (shown(a.why) || say("没有记录", "none recorded"))), ...(a.note ? indent(say("这次改了什么：", "What changed since: ") + shown(a.note)) : []), "");
+  }
   lines.push(...indent(shown(c.request, 6000)));
   if (c.note) lines.push("", say("再次询问的原因：", "Why it is asked again: ") + shown(c.note));
   if (c.results.length) {

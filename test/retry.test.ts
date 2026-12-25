@@ -7,6 +7,7 @@ import { parseWorkflow } from "../src/config";
 import { createRun, loadRun, lockRun, saveRun } from "../src/store";
 import { tick, isTask, parseBody } from "../src/engine";
 import { eventProof } from "../src/protocol";
+import { executed } from "../src/human";
 import { finishRetries, retryStep, sessionGone, type RetryOptions } from "../src/retry";
 import { workerReport, workerTask } from "../src/worker";
 import { reviewRun, renderReview } from "../src/review";
@@ -173,6 +174,14 @@ test("a snapshot that fails does not stop the step", async () => {
   const f = setup(rounds), rt = new Runtime(f.home), ch = new Channel(); await tick(f.run, rt, ch);
   writeFileSync(join(f.run.dir, "objects"), "not a directory"); await finish(f.run, rt, ch, "impl", "done", actor(1)); await finish(f.run, rt, ch, "review", "done", actor(2));
   expect(f.run.steps.fix.status).toBe("starting"); expect(f.run.steps.fix.startError).toBeTruthy();
+});
+test("a session that could not be prepared is told apart from one that was asked for", async () => {
+  const { run, home } = setup([{ id: "bad", ...write }, { id: "good" }]), rt = new Runtime(home); mkdirSync(join(run.dir, "bad", "worktree"), { recursive: true });
+  await tick(run, rt, new Channel()); const [bad, good] = run.workflow.steps;
+  expect(run.steps.bad).toMatchObject({ status: "uncertain", uncertainty: "launch" }); expect(executed(bad, run.steps.bad)).toBe(false);
+  expect(run.steps.good.status).toBe("starting"); expect(executed(good, run.steps.good)).toBe(true); expect(loadRun(run.id).steps.good.launchedAt).toBeGreaterThan(0);
+  // tmux was asked and failed: it may have started something, so this one counts.
+  expect(executed(good, { ...run.steps.good, status: "uncertain", uncertainty: "launch" })).toBe(true);
 });
 test("a run recorded by 0.9 can be read and retried from its branch's first commit", async () => {
   const { run, project, home } = setup([{ id: "impl", ...write }]), rt = new Runtime(home), ch = new Channel(); await tick(run, rt, ch);

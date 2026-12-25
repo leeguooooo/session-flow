@@ -125,6 +125,11 @@ dependencies, each upstream working directory as a snapshot in the run's own obj
 its list of changes, and the steps that follow. The decision names the SHA-256 of that content.
 The driver computes it again when it takes the decision and before each step that directly depends
 on the approval starts; if it differs, the step goes back to `waiting` with the new content.
+One approval covers one execution. Retrying a step that directly depends on an approval and had
+really begun (tmux was asked for its session, or its command job was started) puts the approval
+back to `pending` in the same write that makes the new attempt runnable; the new question carries
+the earlier failure, so the old decision cannot match it. A step that found no machine or failed
+while being prepared has not used the approval. An unknown start counts as begun.
 A directory that steps after the approval have begun to write is not compared any more. A
 snapshot that cannot be taken blocks the step: nobody can approve what sflow cannot pin down.
 

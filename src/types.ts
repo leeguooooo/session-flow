@@ -77,6 +77,10 @@ export interface StepState {
   job?: JobState;
   // What an approval step last asked about (<run>/<step>/approval.json).
   approval?: { sha256: string };
+  // Set on an approval when a step that ran on it is to run once more: one approval, one execution.
+  again?: Executed[];
+  // Just before tmux was asked to start or continue the session; absent when preparing it failed.
+  launchedAt?: number;
   // Which attempt this state describes (absent: the first), and the ones `sflow retry` archived.
   attempt?: number;
   attempts?: AttemptRecord[];
@@ -94,6 +98,7 @@ export interface StepState {
   // A retry that has begun moving files. Finished by the next retry or resume after a crash.
   retry?: RetryIntent;
 }
+export interface Executed { step: string; attempt: number; status: StepStatus; why: string; note?: string }
 export interface Source { head: string; commit?: string; tree?: string }
 export interface RetryIntent { attempt: number; from?: "start" | "last"; source?: Source; hadWorktree?: boolean; note?: string; inspected?: string }
 export interface AttemptRecord {

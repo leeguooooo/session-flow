@@ -2,7 +2,7 @@
 // with its own token, session and files. These helpers answer "which attempt is this about" for the
 // rest of the code; for a step that was never retried they give the same answers as before.
 import { sessionRoot } from "./config";
-import type { Run, Step, StepState } from "./types";
+import { isNative, type Run, type Step, type StepState } from "./types";
 
 export const attemptOf = (s: Pick<StepState, "attempt">) => s.attempt ?? 1;
 
@@ -11,7 +11,7 @@ export const attemptOf = (s: Pick<StepState, "attempt">) => s.attempt ?? 1;
 export function sessionLead(run: Run, step: Step): string { return run.steps[step.id].lead ?? sessionRoot(run.workflow.steps, step); }
 export function sessionMembers(run: Run, step: Step): Step[] {
   const lead = sessionLead(run, step);
-  return run.workflow.steps.filter(s => s.agent !== "command" && sessionLead(run, s) === lead);
+  return run.workflow.steps.filter(s => isNative(s) && sessionLead(run, s) === lead);
 }
 // The earlier round whose session this step continues; undefined when it starts its own.
 export function previousRound(run: Run, step: Step): string | undefined {

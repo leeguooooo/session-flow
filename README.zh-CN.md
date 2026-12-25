@@ -81,6 +81,7 @@ sflow board [<run-id>] [--json]      # 看板：没做完的流程里谁在做�
 sflow runs [--cwd <目录>] [--json]   # 最近的运行，新的在前，用来找回 run ID
 sflow status <run-id>                # JSON；等待中的提示会出现在对应步骤上
 sflow answer <run-id> <step-id> <prompt-id> <n>
+sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # 登记同事的答复
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -193,6 +194,23 @@ sflow retry <run-id> <step-id> --note "这次改了什么"
 只有明确的 `done` 报告才会推进依赖。报告只是 agent 的自述，所以要去看实际的 diff 和检查结果。后续轮次不再需要的已完成会话会被归档并关闭；`logs` 读取保留下来的归档。worktree 留在磁盘上供你检查、手动提交/合并，运行器不会自动提交或合并。
 
 运行记录存放在 `~/.local/state/session-flow/runs/<id>`（可用 `SFLOW_HOME` 覆盖）；每次运行的 OCS 消息走一个 `sflow-<id>` 频道。这些记录可能含有私密的任务文本，别把它们提交进 git。所有 worker 都跑在你的同一个系统账号下；协议防不住同一用户下的恶意进程。
+
+## 等人做的步骤和审批
+
+流程可以停下来等人。这两种步骤不开 agent，不占并发名额，也不会超时。
+
+```json
+{ "id": "rotate-key", "agent": "person", "owner": "示例同事", "cwd": ".", "prompt": "更换测试环境的密钥，生效后说一声。" },
+{ "id": "approve", "agent": "approval", "cwd": ".", "dependsOn": ["implement"], "prompt": "把这次改动发布给客户吗？" }
+```
+
+**审批**会自己打开一个标签（在 Rex 或 tmux 里）。页面上有要批的问题、前面的结果、改动的文件和接下来要执行的内容。批准就输入页面上的 4 位数字再按回车，拒绝就输入 `n`，后面可以写原因，输入 `d` 看完整改动。你在终端里启动的流程，也会直接在那个终端里问。没有标签时用 `sflow view <run-id> <step-id>` 打开。批准只对当时看到的内容有效，下一步开始前文件变了会重新问你。拒绝后，后面的步骤不会执行，`sflow retry <run-id> <step-id> --note "…"` 可以再问一次。批准过的步骤失败后重跑，文件没变就不会再问。
+
+审批只能在终端里给，在 worker 或 agent 的命令行里会被拒绝。这能挡住误操作和顺手越权，**挡不住存心绕过**：agent 和你用的是同一个系统账号，可以自己开终端打字，也可以直接改运行记录。撤不回的操作，要靠 agent 手里没有的东西来拦，比如发布平台自己的审批。
+
+**等人做的步骤**，对方答复后登记：`sflow mark <run-id> <step-id> done|failed --summary "…"`。由 agent 代为登记时必须加 `--source "在哪看到的"`，记录里会写明是代登记的。
+
+只有流程文件里写了审批才会有，预设和模板都不带。含这两种步骤的运行要 sflow 0.11.0 及以上才能读。
 
 ## 其他机器
 

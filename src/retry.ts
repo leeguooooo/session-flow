@@ -14,6 +14,7 @@ import { freeze, privateEnv } from "./gitsync";
 import { checked, command } from "./process";
 import { saveRun } from "./store";
 import { observedProject } from "./workspace";
+import { isNative } from "./types";
 import type { AttemptRecord, Run, SessionRuntime, Source, Step, StepState } from "./types";
 
 export const MAX_ATTEMPTS = 3;
@@ -48,15 +49,15 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   const s = run.steps[step.id], id = step.id, short = run.id.slice(0, 8), again = `sflow retry ${short} ${id}`;
   if (run.version === 1) throw new Error("this run was recorded by sflow 0.1 and cannot be continued step by step; start a new run");
   if (run.status === "cancelled" || existsSync(join(run.dir, "cancel.request"))) throw new Error("this run was stopped; start a new run");
-  if (["pending", "dispatching", "launching", "starting", "running"].includes(s.status)) throw new Error(`${id} is ${s.status}, not finished; continue with: sflow resume ${short}`);
+  if (["pending", "waiting", "dispatching", "launching", "starting", "running"].includes(s.status)) throw new Error(`${id} is ${s.status}, not finished; continue with: sflow resume ${short}`);
   if (!["failed", "blocked", "uncertain"].includes(s.status)) throw new Error(`${id} is ${s.status}; only a failed or blocked step can be retried`);
   if (s.status === "blocked" && s.error === DEPENDENCY_BLOCKED) {
     const open = step.dependsOn.filter(d => !["done", "skipped"].includes(run.steps[d].status));
     throw new Error(`${id} never ran: it waits for ${open.map(d => `${d} (${run.steps[d].status})`).join(", ")}. Retry that step; ${id} then continues by itself`);
   }
-  if (step.host && step.agent !== "command") throw new Error(`${id} is an agent step on another machine; retrying those is not supported yet. Start a new run`);
-  const look = `look at the original first: sflow review ${short}, sflow logs ${short} ${id}${step.agent === "command" ? "" : `, sflow attach ${short} ${id}`}`;
-  if (step.agent === "command") {
+  if (step.host && isNative(step)) throw new Error(`${id} is an agent step on another machine; retrying those is not supported yet. Start a new run`);
+  const look = `look at the original first: sflow review ${short}, sflow logs ${short} ${id}${!isNative(step) ? "" : `, sflow attach ${short} ${id}`}`;
+  if (!isNative(step)) {
     if (s.status === "uncertain" || (s.job && ["starting", "running", "exited"].includes(s.job.phase)))
       throw new Error(`whether ${id}'s command still runs on ${s.host ?? "its host"} is unknown (${s.error ?? s.status}); it cannot be retried. Check that machine, then start a new run`);
   } else {
@@ -86,7 +87,7 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   } else if (step.policy === "workspace-write") plan = await worktreeSource(run, step, o.from ?? "start", again);
   else if (o.from) throw new Error(`--from is only for steps that write; ${id} does not`);
 
-  if (step.agent !== "command" && !await sessionGone(run, id, runtime, processes)) {
+  if (isNative(step) && !await sessionGone(run, id, runtime, processes)) {
     await runtime.stop(run, id);
     if (!await sessionGone(run, id, runtime, processes)) throw new Error(`${id}'s session could not be ended; not retrying`);
     // Taken after the worker is gone, so its last edits are in the copy.
@@ -119,12 +120,13 @@ export async function retryStep(run: Run, id: string, o: RetryOptions, runtime: 
   const finished = await finishRetries(run);
   const resumed = finished.find(r => r.step === id);
   if (resumed) return resumed; // this very retry was interrupted; its first options stand
-  const step = stepOf(run, id), s = run.steps[id], unknown = s.status === "uncertain" || (!s.result && s.startedAt !== undefined && step.agent !== "command");
+  const step = stepOf(run, id), s = run.steps[id], unknown = s.status === "uncertain" || (!s.result && s.startedAt !== undefined && isNative(step));
   const plan = await admit(run, step, o, runtime, processes);
   // Durable before the first file moves. Version 6 makes an older sflow refuse the record instead of
   // reading a retried step as a first attempt.
   s.retry = { attempt: attemptOf(s), ...plan, ...(o.note ? { note: o.note } : {}), ...(o.inspected ? { inspected: o.inspected } : {}) };
-  run.version = 6; saveRun(run);
+  if (run.version < 6) run.version = 6;
+  saveRun(run);
   const report = await finishRetry(run, step);
   if (unknown) report.warnings.push(MAY_REPEAT);
   return report;
@@ -158,13 +160,13 @@ async function finishRetry(run: Run, step: Step): Promise<RetryReport> {
     ...(intent.source && existsSync(oldWt) ? { worktree: oldWt, branch: oldBranch } : {}),
     ...(s.baseline ? { baseline: join(kept, "before") } : {}), ...(s.observedEnd ? { observedEnd: join(kept, "after") } : {}),
     ...(s.retried ?? {}), ...(intent.inspected ? { inspected: intent.inspected } : {}) };
-  const next = n + 1, session = `sf-${id}_${next}`, members = step.agent === "command" ? [] : sessionMembers(run, step);
+  const next = n + 1, session = `sf-${id}_${next}`, members = !isNative(step) ? [] : sessionMembers(run, step);
   // Rounds after this one continue the new session; rounds before it are over, and so is theirs.
   const later = members.filter(m => m.id !== id && dependsOn(run, m, id));
   for (const m of members) if (!later.includes(m)) run.steps[m.id].lifecycle = "closed";
   for (const m of later) Object.assign(run.steps[m.id], { session, lead: id });
   run.steps[id] = { status: "pending", token: randomBytes(24).toString("hex"), session, attempt: next, attempts: [...(s.attempts ?? []), record],
-    ...(step.agent === "command" ? {} : { lead: id }),
+    ...(!isNative(step) ? {} : { lead: id }),
     ...(s.start ? { start: s.start } : intent.from === "start" && intent.source ? { start: intent.source } : {}),
     ...(!s.start && intent.from === "last" ? { startError: s.startError ?? "the step began under an older sflow" } : {}),
     ...(intent.source ? { prepared: true } : {}), ...(intent.from === "last" && !intent.source ? { acceptCheckout: true } : {}),

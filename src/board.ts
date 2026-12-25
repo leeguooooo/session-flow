@@ -9,14 +9,15 @@ import { stepLabel, type Lang } from "./lang";
 import type { Menu } from "./prompt";
 import { filterRuns, listRuns } from "./runs";
 import { loadRun } from "./store";
-import type { Run, Step } from "./types";
+import { isNative, type Run, type Step } from "./types";
 import { plain } from "./view";
 import { observedProject } from "./workspace";
 
 export type BoardState = "working" | "waiting" | "stuck" | "done";
 // user: a prompt on the step's screen; steps: unfinished dependencies; host: a busy machine;
 // slot: the run's own limit of steps at a time.
-export type WaitingFor = { kind: "user"; prompt: Menu } | { kind: "steps"; steps: string[] } | { kind: "host" } | { kind: "slot" };
+// approval: the user's yes; person: the named one who does the step.
+export type WaitingFor = { kind: "approval"; request: string } | { kind: "person"; owner: string; request: string } | { kind: "user"; prompt: Menu } | { kind: "steps"; steps: string[] } | { kind: "host" } | { kind: "slot" };
 export interface BoardStep { id: string; agent: string; status: string; state: BoardState; attempt?: number; host?: string; since?: number; waitingFor?: WaitingFor; why?: string; next?: string }
 export interface BoardRun { id: string; short: string; name: string; cwds: string[]; status: string; driver: boolean; steps: BoardStep[]; next?: string }
 export interface Board { runs: BoardRun[]; older: number; unreadable: string[] }
@@ -37,6 +38,11 @@ async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Pro
     ...(attemptOf(s) > 1 ? { attempt: attemptOf(s) } : {}), ...(s.host ? { host: s.host } : {}), ...more });
   const upstream = step.dependsOn.filter(d => !["done", "skipped"].includes(run.steps[d].status));
   if (FINISHED.has(s.status)) return as("done", s.finishedAt ? { since: s.finishedAt } : {});
+  if (s.status === "waiting") {
+    const since = s.startedAt ? { since: s.startedAt } : {}, request = step.prompt.slice(0, 1000);
+    return step.agent === "approval" ? as("waiting", { ...since, waitingFor: { kind: "approval", request } })
+      : as("waiting", { ...since, waitingFor: { kind: "person", owner: step.owner!, request }, next: `sflow mark ${short} ${step.id} done --summary "…" --source "…"` });
+  }
   if (s.status === "pending") {
     if (s.hostWaitSince !== undefined) return as("waiting", { waitingFor: { kind: "host" }, since: s.hostWaitSince });
     return as("waiting", { waitingFor: upstream.length ? { kind: "steps", steps: upstream } : { kind: "slot" } });
@@ -45,7 +51,7 @@ async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Pro
   if (ACTIVE.has(s.status)) {
     const since = s.startedAt ? { since: s.startedAt } : {};
     // Another machine is not asked: the board answers at once, also when a host is unreachable.
-    if (step.agent !== "command" && !s.host && ["starting", "running"].includes(s.status)) try {
+    if (isNative(step) && !s.host && ["starting", "running"].includes(s.status)) try {
       const prompt = await look.waitingOnPrompt(run, step.id);
       if (prompt) return as("waiting", { ...since, waitingFor: { kind: "user", prompt }, next: `sflow answer ${short} ${step.id} ${prompt.id} <n>` });
       if (!driver && !await look.exists(run, step.id)) return as("stuck", { ...since, why: "its session is gone and nothing drives the run", next: `sflow resume ${short}` });
@@ -55,7 +61,7 @@ async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Pro
   const why = String((s.result as { summary?: unknown } | undefined)?.summary ?? s.error ?? "");
   // The same advice as `sflow review`: an unknown outcome is looked at first, and what cannot be
   // retried is not offered for retry.
-  const next = s.status === "uncertain" || (step.host && step.agent !== "command") ? `sflow review ${short}`
+  const next = s.status === "uncertain" || (step.host && isNative(step)) ? `sflow review ${short}`
     : s.status === "failed" || s.result ? `sflow retry ${short} ${step.id}${observedProject(run, step) ? " --from last" : ""}` : `sflow resume ${short}`;
   return as("stuck", { why, next, ...(s.finishedAt ? { since: s.finishedAt } : {}) });
 }
@@ -78,7 +84,7 @@ function span(ms: number, lang: Lang): string {
   return d ? `${d}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : m ? `${m} min` : "under 1 min";
 }
 type Group = "you" | "stuck" | "working" | "waiting" | "done";
-const groupOf = (s: BoardStep): Group => s.state === "waiting" && s.waitingFor?.kind === "user" ? "you" : s.state;
+const groupOf = (s: BoardStep): Group => s.state === "waiting" && ["user", "approval"].includes(s.waitingFor?.kind ?? "") ? "you" : s.state;
 const TITLE: Record<Group, [string, string]> = { you: ["等你", "waiting for you"], stuck: ["卡住", "stuck"], working: ["在做", "working"], waiting: ["在等", "waiting"], done: ["做完", "done"] };
 const REASON: Record<string, string> = { "its session is gone and nothing drives the run": "会话已经不在，流程也没人推进" };
 
@@ -107,6 +113,7 @@ function detail(s: BoardStep, lang: Lang, now: number): string {
   const time = s.since === undefined ? "" : span(now - s.since, lang), w = s.waitingFor;
   if (s.state === "working") return s.status !== "running" ? (zh ? `${who} ${at}正在启动` : `${who}${at} is starting`) : zh ? `${who} ${at}跑了 ${time}` : `${who}${at}, ${time} so far`;
   if (s.state === "stuck") {
+    if (s.agent === "approval" && s.status === "failed") return zh ? `没有批准（${time}前）：${plain(s.why ?? "", 160)}` : `not approved (${time} ago): ${plain(s.why ?? "", 160)}`;
     const word = { failed: ["失败", "failed"], blocked: ["做不下去", "blocked"], uncertain: ["不知道做没做完", "outcome unknown"] }[s.status] ?? ["中断", "interrupted"];
     const why = zh ? REASON[s.why ?? ""] ?? s.why : s.why, ago = time && !["starting", "running"].includes(s.status) ? (zh ? `（${time}前）` : ` (${time} ago)`) : "";
     return `${word[zh ? 0 : 1]}${ago}${why ? `${zh ? "：" : ": "}${plain(why, 160)}` : ""}`;
@@ -115,6 +122,8 @@ function detail(s: BoardStep, lang: Lang, now: number): string {
     const question = plain(w.prompt.question.filter(Boolean).slice(-3).join(" "), 160);
     return zh ? `${who} 停下来问你：${question || "需要你选一项"}。在它的标签页里选，或告诉主会话选哪个` : `${who} asks: ${question || "pick an option"}. Choose in its tab, or tell the main session which one`;
   }
+  if (w?.kind === "approval") return zh ? `要你批准：${plain(w.request, 160)}。等了 ${time}，在它的标签页里批` : `your approval: ${plain(w.request, 160)}. ${time} so far; decide in its tab`;
+  if (w?.kind === "person") return zh ? `等 ${plain(w.owner)}：${plain(w.request, 160)}。等了 ${time}` : `for ${plain(w.owner)}: ${plain(w.request, 160)}. ${time} so far`;
   if (w?.kind === "steps") return zh ? `${w.steps.map(x => stepLabel(x, lang)).join("、")}做完才能开始` : `starts after ${w.steps.join(", ")}`;
   if (w?.kind === "host") return zh ? `等机器空出来，等了 ${time}` : `for a free machine, ${time} so far`;
   return zh ? "排队，等前面的步骤让出位置" : "queued until another step makes room";

@@ -7,6 +7,8 @@ import { buildTask, prefixGroup } from "./context";
 import { resolveResult, resultFile } from "./results";
 import { nativeActor, validProof } from "./protocol";
 import { Pace } from "./pace";
+import { approvalStale, ask, settle } from "./human";
+import { isHuman, isNative, type Agent } from "./types";
 import type { Run, SessionRuntime, Step, StepState, Transport, TaskEvent, Message, WorkerEvent } from "./types";
 
 export const DEPENDENCY_BLOCKED = "dependency did not complete successfully";
@@ -63,9 +65,9 @@ export function reconcile(run: Run, rows: Message[]) {
     const e = parseBody(row) as WorkerEvent | null;
     if (!e || e.type !== "sflow.worker" || e.version !== 1 || e.runId !== run.id) continue;
     const state = run.steps[e.stepId];
-    const agent = run.workflow.steps.find(s => s.id === e.stepId)?.agent;
-    // Command steps have no worker; sflow records their receipt itself.
-    if (!state || agent === "command" || !fromItsHost(run, row, e.stepId) || !validProof(e, state.token) || row.from !== e.actor ||
+    const owner = run.workflow.steps.find(s => s.id === e.stepId), agent = owner?.agent as Agent;
+    // Command steps and people have no worker; nothing said in the channel can finish them.
+    if (!state || !owner || !isNative(owner) || !fromItsHost(run, row, e.stepId) || !validProof(e, state.token) || row.from !== e.actor ||
       !nativeActor(e.actor, agent, { runId: run.id, stepId: e.stepId })) continue;
     if (state.actor && state.actor !== e.actor) continue;
     // A new attempt is a new session: the one that ran an earlier attempt cannot be its worker.
@@ -103,7 +105,7 @@ function commandsRunning(run: Run): number {
 // so a finished worker never holds a slot that a later agent or command step needs.
 async function occupancy(run: Run, runtime: SessionRuntime): Promise<number> {
   const groups = new Map<string, Step[]>();
-  for (const member of run.workflow.steps.filter(x => x.agent !== "command")) {
+  for (const member of run.workflow.steps.filter(isNative) as Step[]) {
     const root = sessionLead(run, member);
     groups.set(root, [...(groups.get(root) ?? []), member]);
   }
@@ -125,9 +127,15 @@ async function occupancy(run: Run, runtime: SessionRuntime): Promise<number> {
 }
 // Nothing can free a slot: every one is held by a retained, blocked or uncertain worker or job.
 function stuck(run: Run, s: StepState) {
-  if (Object.values(run.steps).some(x => active.has(x.status))) return false;
+  if (Object.values(run.steps).some(x => active.has(x.status) || x.status === "waiting")) return false;
   s.status = "blocked"; s.error = SLOTS_BLOCKED; saveRun(run);
   return true;
+}
+// The last look before a step starts: is what the user approved still what is there?
+async function gate(run: Run, step: Step): Promise<boolean> {
+  try { if (!await approvalStale(run, step)) return false; }
+  catch (e) { run.steps[step.id].status = "blocked"; run.steps[step.id].error = `cannot compare with what was approved: ${(e as Error).message}`; }
+  saveRun(run); return true;
 }
 export async function tick(run: Run, runtime: SessionRuntime, transport: Transport) {
   if (existsSync(join(run.dir, "cancel.request"))) {
@@ -156,6 +164,11 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     const s = run.steps[step.id];
     if (s.status === "blocked" && s.error === DEPENDENCY_BLOCKED && step.dependsOn.every(id => finished(run.steps[id].status))) {
       s.status = "pending"; delete s.error; saveRun(run);
+    }
+    if (isHuman(step)) {
+      try { if (await settle(run, step)) saveRun(run); }
+      catch (e) { s.status = "blocked"; s.error = `cannot tell what is being approved: ${(e as Error).message}`; saveRun(run); }
+      continue;
     }
     if (step.agent === "command") {
       // A command job left mid-start is asked again by its job id; the host never starts it twice.
@@ -215,8 +228,14 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       if ("error" in decision) { s.status = "blocked"; s.error = decision.error; saveRun(run); continue; }
       if (!decision.run) { s.status = "skipped"; s.finishedAt = Date.now(); saveRun(run); continue; }
     }
+    if (isHuman(step)) {
+      try { if (!await approvalStale(run, step)) await ask(run, step); }
+      catch (e) { s.status = "blocked"; s.error = `cannot tell what is being approved: ${(e as Error).message}`; }
+      saveRun(run); continue;
+    }
     if (step.agent === "command") {
       if (await occupancy(run, runtime) + commandsRunning(run) >= run.workflow.concurrency) { stuck(run, s); continue; }
+      if (await gate(run, step)) continue;
       if (!runtime.startCommand) { s.status = "blocked"; s.error = "this runtime cannot run command steps"; saveRun(run); continue; }
       s.status = "launching"; s.startedAt ??= Date.now(); saveRun(run);
       let r: Awaited<ReturnType<NonNullable<SessionRuntime["startCommand"]>>>;
@@ -236,6 +255,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     if (previous && run.steps[previous].status !== "done") {
       s.status = "blocked"; s.error = "reuseSession ancestor did not report done; no continuation"; saveRun(run); continue;
     }
+    if (await gate(run, step)) continue;
     // Placement first: a continuation inherits its chain's host, where its retained worker lives.
     if (step.host && !s.remote) {
       if (!runtime.placeAgent) { s.status = "blocked"; s.error = "this runtime cannot place steps on hosts"; saveRun(run); continue; }
@@ -282,7 +302,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     run.status = "done";
     for (const step of run.workflow.steps) { await runtime.stop(run, step.id); run.steps[step.id].lifecycle = "closed"; }
     await runtime.finish?.(run);
-  } else if (!Object.values(run.steps).some(s => active.has(s.status) || waitingForHost(s))) run.status = "blocked";
+  } else if (!Object.values(run.steps).some(s => active.has(s.status) || s.status === "waiting" || waitingForHost(s))) run.status = "blocked";
   saveRun(run);
 }
 export async function drive(run: Run, runtime: SessionRuntime, transport: Transport, pace = new Pace(run)) {

@@ -104,13 +104,41 @@ stay readable but cannot be retried.
 ## Board
 
 `sflow board` (`board.ts`) sorts every step of the open runs into working, waiting (and for
-whom: the user's answer to a prompt, earlier steps, a busy host, a free slot), stuck or done.
+whom: the user's answer to a prompt or approval, a person, earlier steps, a busy host, a free slot), stuck or done.
 A step blocked only because an earlier one did not finish counts as waiting for that one. It
 reads the records and looks once at this machine's sessions; it does not read the channel,
 contact other hosts or write anything, so a report no driver has processed yet is not shown.
 A run is open until it is done or cancelled; one without a driver and without a step starting
 or ending for three days is only counted. The text is for people and has no commands in it,
 in Chinese or English like the tabs; `--json` adds the `next` command for the driving agent.
+
+## Steps for people
+
+A `person` or `approval` step (`human.ts`) has no session, worker or timeout. When its
+dependencies finish it becomes `waiting`: the run stays `running`, no slot is held, and the
+driver keeps looking at the slow pace. It ends only through `<step>/decision.json`, created whole
+and only once (a hard link), which the driver reads at its next look. Channel messages never
+end it. The run directory, unlike `.protocol`, is outside the workers' sandbox write roots.
+
+For an approval the driver first writes `<step>/approval.json`: the question, the results of its
+dependencies, each upstream working directory as a snapshot in the run's own object store with
+its list of changes, and the steps that follow. The decision names the SHA-256 of that content.
+The driver computes it again when it takes the decision and before each step that directly depends
+on the approval starts; if it differs, the step goes back to `waiting` with the new content.
+A directory that steps after the approval have begun to write is not compared any more. A
+snapshot that cannot be taken blocks the step: nobody can approve what sflow cannot pin down.
+
+An approval is taken on its page (`sflow view`) or in the driver's own terminal, by typing a
+number made up for that display. It is in no file or event. Both refuse without a terminal
+and in an agent's shell (known by its environment variables); a tab sflow opens for the page
+drops those variables, since it is the user's. No command takes a yes as an argument, and
+`sflow mark` refuses approvals. All of this runs under the user's account, so it prevents
+mistakes and shortcuts, not a session that sets out to forge a decision; the record keeps when,
+in which terminal and for which content it was given. `sflow mark` records a person's answer;
+from an agent it needs a source, and the result says who recorded it.
+
+Runs with such a step use record version 7. The host protocol is unchanged: these steps never
+leave the driving machine. Templates and presets cannot contain them.
 
 ## Permissions and resource ownership
 

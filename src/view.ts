@@ -12,7 +12,8 @@ import { resolveResult } from "./results";
 import { driverLive } from "./runs";
 import { loadRun } from "./store";
 import type { Menu } from "./prompt";
-import type { Run } from "./types";
+import { CHANGED, approvalLines, decideApproval, inAgent, loadContent, newCode, parseAnswer, showDiff } from "./human";
+import type { Run, Step } from "./types";
 
 interface Sessions { binary: string; exists(run: Run, id: string): Promise<boolean>; waitingOnPrompt(run: Run, id: string): Promise<Menu | null> }
 
@@ -125,10 +126,66 @@ function readLine(): string | null {
   try { const n = readSync(0, buffer); return n ? buffer.toString("utf8", 0, n).trim() : null; } catch { return null; }
 }
 
+// The page of an approval step: what is asked, then one line of input. Only this page and the
+// driver's own terminal take an approval, and only from someone who read the code off the screen.
+async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.ProcessEnv): Promise<void> {
+  const say = (z: string, e: string) => lang === "zh" ? z : e, label = stepLabel(step.id, lang);
+  if (inAgent(env)) throw new Error(`${step.id} needs the user's own approval; an agent cannot give it. Ask the user to open the step's tab`);
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("an approval is given in a terminal by the user; ask them to open the step's tab");
+  let run = loadRun(runId), refused = "";
+  const s = () => run.steps[step.id], key = viewKey(run, step.id);
+  if (["pending", "blocked"].includes(s().status)) throw new Error(`${step.id} is ${s().status}; there is nothing to approve now`);
+  mkdirSync(join(run.dir, ".views"), { recursive: true, mode: 0o700 }); writeFileSync(pidFile(run, key), String(process.pid), { mode: 0o600 });
+  const mark = async (phase: Phase, text: string) => {
+    if (env.REX_BLOCK && !env.TMUX) process.stdout.write(statusReport({ phase, text }, label));
+    if (env.SFLOW_VIEW_TAB === "tmux" && env.TMUX_PANE) await command(["tmux", "-u", "rename-window", "-t", env.TMUX_PANE, MARK[phase] + label]).catch(() => null);
+  };
+  const close = (text: string) => { console.log(`\n${text}\n${say("按回车关闭。", "Press Enter to close.")}`); readLine(); };
+  try {
+    for (;;) {
+      run = loadRun(runId);
+      if (s().status !== "waiting") {
+        const ok = s().status === "done";
+        await mark(ok ? "done" : "stopped", label);
+        close(ok ? say("已批准，流程接着往下走。", "Approved. The run goes on.") : s().status === "failed" ? say("已拒绝，后面的步骤不会执行。", "Rejected. The steps after it will not run.") : say("这一步已经停止，不需要你批了。", "This step was stopped; no approval is needed."));
+        return;
+      }
+      let content: ReturnType<typeof loadContent>;
+      try { content = loadContent(run, step.id); } catch (e) { if (refused) throw e; refused = "once"; await Bun.sleep(1500); continue; }
+      refused = "";
+      const sha256 = s().approval!.sha256, code = newCode(), changes = content.workspaces.some(w => w.changes.length);
+      const show = () => console.log(["\x1b[2J\x1b[H" + approvalLines(run, content, code, lang, s().error).join("\n"), ...(changes ? [say("看完整改动：输入 d，按回车", "To read the full changes: type d and press Enter")] : [])].join("\n"));
+      drainInput(); show(); await mark("needs-user", say("等你批准", "waiting for your approval"));
+      for (;;) {
+        const line = readLine();
+        if (line === null) return;
+        if (line === "") break;
+        if (line.toLowerCase() === "d" && changes) { await showDiff(run, content); show(); continue; }
+        const answer = parseAnswer(line, code);
+        if (!answer) { console.log(say(`没有生效。批准请输入 ${code}，拒绝请输入 n。`, `Nothing was decided. Type ${code} to approve or n to reject.`)); continue; }
+        run = loadRun(runId);
+        if (s().status !== "waiting" || s().approval?.sha256 !== sha256) break;
+        try { decideApproval(run, step, sha256, answer); } catch (e) { console.log((e as Error).message); }
+        for (let i = 0; i < 40; i++) {
+          run = loadRun(runId);
+          if (s().status !== "waiting" || s().approval?.sha256 !== sha256 || s().error === CHANGED || !driverLive(run.dir)) break;
+          await Bun.sleep(500);
+        }
+        if (s().status === "waiting" && s().approval?.sha256 === sha256 && !driverLive(run.dir)) {
+          close(say("记下了。现在没有人推进这个流程，跟主会话说一声，它会接着跑。", "Recorded. Nobody is driving this run now; tell the main session and it will go on.")); return;
+        }
+        break;
+      }
+    }
+  } finally { rmSync(pidFile(run, key), { force: true }); }
+}
+
 export async function view(runId: string, stepId: string, rt: Sessions, lang: Lang, env = process.env): Promise<void> {
   let run = loadRun(runId);
   const step = run.workflow.steps.find(s => s.id === stepId);
   if (!step) throw new Error("valid step id required");
+  if (step.agent === "approval") return approvalPage(runId, step, lang, env);
+  if (step.agent === "person") throw new Error(`${stepId} is done by ${step.owner}, not in a session; see sflow board ${runId}`);
   if (step.agent === "command") throw new Error(`${stepId} is a command step without a session; see sflow logs ${runId} ${stepId}`);
   const host = run.steps[stepId].host;
   if (host && host !== "local") throw new Error(`${stepId} runs on ${host}; use sflow attach ${runId} ${stepId}`);

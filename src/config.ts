@@ -39,8 +39,14 @@ export function parseWorkflow(value: unknown, base: string): Workflow {
   const steps: Step[] = o.steps.map((value) => {
     const s = object(value);
     if (typeof s.id !== "string" || !ID.test(s.id)) throw new Error("invalid step id");
-    const isCommand = s.agent === "command";
-    if (!AGENTS.includes(s.agent as Agent) && !isCommand) throw new Error(`${s.id}: agent must be one of ${AGENTS.join(", ")}, or command`);
+    const isCommand = s.agent === "command", human = s.agent === "person" || s.agent === "approval";
+    if (!AGENTS.includes(s.agent as Agent) && !isCommand && !human) throw new Error(`${s.id}: agent must be one of ${AGENTS.join(", ")}, command, person or approval`);
+    if (human) {
+      const extra = Object.keys(s).filter(k => !["id", "agent", "prompt", "cwd", "dependsOn", "when", "owner"].includes(k));
+      if (extra.length) throw new Error(`${s.id}: ${extra.join(", ")} does not apply to ${s.agent === "person" ? "a person" : "an approval"} step`);
+    }
+    if (s.agent === "person" ? typeof s.owner !== "string" || !s.owner.trim() || s.owner.length > 80 || /[\x00-\x1f\x7f]/.test(s.owner) : s.owner !== undefined)
+      throw new Error(`${s.id}: ${s.agent === "person" ? "a person step needs owner: the name of who does it" : "owner belongs to agent: \"person\" steps"}`);
     if (isCommand) {
       if (s.input !== undefined && s.input !== "snapshot" && s.input !== "none") throw new Error(`${s.id}: input must be snapshot or none`);
       if (s.input === "none" && (s.workspace !== undefined || s.artifacts !== undefined)) throw new Error(`${s.id}: input: none cannot use workspace or artifacts`);
@@ -106,7 +112,7 @@ export function parseWorkflow(value: unknown, base: string): Workflow {
         if (project === root || project.startsWith(root + "/") || root.startsWith(project + "/")) throw new Error(`${s.id}: project overlaps protocol write roots`);
       }
     }
-    return { id: s.id, agent: isCommand ? "command" : s.agent as Agent, ...(isCommand ? { command: s.command as string[] } : {}),
+    return { id: s.id, agent: s.agent as Step["agent"], ...(s.owner !== undefined ? { owner: (s.owner as string).trim() } : {}), ...(isCommand ? { command: s.command as string[] } : {}),
       ...(s.input !== undefined ? { input: s.input as "snapshot" | "none" } : {}),
       ...(s.artifacts ? { artifacts: s.artifacts as string[] } : {}), ...(s.allowFailure ? { allowFailure: true } : {}), ...(host ? { host: [...new Set(host as string[])].sort() } : {}), model: s.model as string | undefined, prompt: s.prompt, cwd,
       dependsOn: deps as string[], policy, worktree: s.worktree as boolean | undefined,

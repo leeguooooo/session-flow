@@ -10,7 +10,7 @@ import type { Run, SessionRuntime } from "./types";
 export interface StepReview {
   id: string; agent: string; model?: string; status: string; actor?: string; elapsed?: string; error?: string;
   // What the worker reported. sflow checked the file and hash, not the claims inside.
-  reported?: { status: unknown; summary: string; resultFile?: string; sha256?: string; artifacts?: unknown; checks?: unknown; details?: unknown };
+  reported?: { status: unknown; summary: string; resultFile?: string; sha256?: string; source?: unknown; recordedBy?: unknown; artifacts?: unknown; checks?: unknown; details?: unknown };
   // What sflow saw itself in a write step's worktree.
   worktree?: { path: string; branch?: string; exists: boolean; changes?: string[]; diffStat?: string };
   workspaceDelta?: { path: string; baseline: string; end?: string; changes?: string[]; diff?: string; warning: string };
@@ -48,7 +48,7 @@ export async function reviewRun(run: Run, runtime: SessionRuntime): Promise<RunR
       try { full = resolveResult(run, step.id, s.result); } catch { review.error = "result file missing or does not match its hash"; }
       review.reported = { status: full.status, summary: String(full.summary ?? ""),
         ...(typeof s.result.fullResultFile === "string" ? { resultFile: s.result.fullResultFile, sha256: String(s.result.sha256) } : {}),
-        ...(full.artifacts !== undefined ? { artifacts: full.artifacts } : {}), ...(full.checks !== undefined ? { checks: full.checks } : {}),
+        ...(full.artifacts !== undefined ? { artifacts: full.artifacts } : {}), ...(full.source !== undefined ? { source: full.source } : {}), ...(full.recordedBy !== undefined ? { recordedBy: full.recordedBy } : {}), ...(full.checks !== undefined ? { checks: full.checks } : {}),
         ...(full.details !== undefined ? { details: full.details } : {}) };
     }
     if (s.baseline) {
@@ -77,6 +77,7 @@ export async function reviewRun(run: Run, runtime: SessionRuntime): Promise<RunR
       next.push(`${step.id}: outcome unknown and never retried automatically; find out what the original did before anything else (sflow retry ${run.id} ${step.id} says how)`);
     else if (["failed", "blocked"].includes(s.status) && s.result)
       next.push(`${step.id}: ended ${s.status}. Fix the cause, then run only this step again: sflow retry ${run.id} ${step.id}${observedProject(run, step) ? " --from last" : ""}; finished steps are kept`);
+    if (s.status === "waiting") next.push(step.agent === "approval" ? `${step.id}: waits for the user's own approval, in the step's tab or in their terminal: sflow view ${run.id} ${step.id}` : `${step.id}: waits for ${step.owner}; when they have answered: sflow mark ${run.id} ${step.id} done|failed --summary "…" --source "…"`);
     if (review.worktree?.exists && step.worktree)
       next.push(`${step.id}: worktree kept at ${review.worktree.path}; review it (git -C <path> diff), then commit/merge yourself or remove it with git worktree remove`);
   }
@@ -90,7 +91,8 @@ export function renderReview(r: RunReview): string[] {
   for (const s of r.steps) {
     lines.push(`  ${s.id} — ${s.agent}${s.model ? ` (${s.model})` : ""}: ${s.status}${s.attempt ? ` (attempt ${s.attempt})` : ""}${s.elapsed ? `, ${s.elapsed}` : ""}${s.session === "open" ? ", session still open" : ""}`);
     if (s.reported) {
-      lines.push(`    worker reported: ${s.reported.summary}`);
+      lines.push(`    ${s.agent === "approval" ? "decision" : s.agent === "person" ? "recorded" : "worker reported"}: ${s.reported.summary}`);
+      if (s.reported.recordedBy !== undefined) lines.push(`    recorded by ${s.reported.recordedBy}${s.reported.source ? `, source: ${s.reported.source}` : ""}`);
       if (s.reported.checks !== undefined) lines.push(`    checks (as reported, not rerun): ${JSON.stringify(s.reported.checks).slice(0, 300)}`);
       if (s.reported.artifacts !== undefined) lines.push(`    artifacts (as reported): ${JSON.stringify(s.reported.artifacts).slice(0, 300)}`);
       if (s.reported.resultFile) lines.push(`    full result: sflow result ${r.runId} ${s.id}`);

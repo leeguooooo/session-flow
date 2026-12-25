@@ -2,7 +2,10 @@ export type Agent = "claude" | "codex" | "pi" | "agy";
 export const AGENTS: readonly Agent[] = ["claude", "codex", "pi", "agy"];
 export type Policy = "read-only" | "workspace-write";
 // "command" runs a frozen argv instead of a native agent session.
-export type Runner = Agent | "command";
+// "person" is done by a named person; "approval" waits for the user. Neither has a session (human.ts).
+export type Runner = Agent | "command" | "person" | "approval";
+export const isNative = (step: { agent: Runner }): step is { agent: Agent } => (AGENTS as readonly string[]).includes(step.agent);
+export const isHuman = (step: { agent: Runner }) => step.agent === "person" || step.agent === "approval";
 export interface Step {
   id: string;
   agent: Runner;
@@ -30,6 +33,8 @@ export interface Step {
   artifacts?: string[];
   // A command whose failure is information for the next step (a test before review), not a stop.
   allowFailure?: boolean;
+  // Who does a person step: a name for people to read.
+  owner?: string;
 }
 export type Scalar = string | number | boolean;
 export interface Workflow {
@@ -39,7 +44,8 @@ export interface Workflow {
   prefixWarmupMs?: number;
   steps: Step[];
 }
-export type StepStatus = "pending" | "dispatching" | "launching" | "starting" | "running" | "done" | "failed" | "blocked" | "uncertain" | "cancelled" | "skipped";
+// waiting: for a person or the user's approval. Nothing runs, and nothing times out.
+export type StepStatus = "pending" | "waiting" | "dispatching" | "launching" | "starting" | "running" | "done" | "failed" | "blocked" | "uncertain" | "cancelled" | "skipped";
 export interface StepState {
   status: StepStatus;
   token: string;
@@ -69,6 +75,8 @@ export interface StepState {
   // Paths on that host: its run directory, and the working directory of this step.
   remote?: { dir: string; cwd?: string; base?: string; materialized?: boolean; localTree?: string; pathMap?: Record<string, string> };
   job?: JobState;
+  // What an approval step last asked about (<run>/<step>/approval.json).
+  approval?: { sha256: string };
   // Which attempt this state describes (absent: the first), and the ones `sflow retry` archived.
   attempt?: number;
   attempts?: AttemptRecord[];
@@ -116,7 +124,7 @@ export interface RunOrigin {
   params: Record<string, Scalar>; roles: Record<string, { agent: Agent; model?: string; instructions?: string; sources: Record<string, string> }>;
 }
 export interface Run {
-  version: 1 | 2 | 3 | 4 | 5 | 6;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   origin?: RunOrigin;
   id: string;
   channel: string;

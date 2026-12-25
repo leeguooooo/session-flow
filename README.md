@@ -87,6 +87,7 @@ sflow board [<run-id>] [--json]      # open runs at a glance: who works, who wai
 sflow runs [--cwd <dir>] [--json]    # recent runs, newest first, to find a run id
 sflow status <run-id>                # JSON; a waiting prompt appears on its step
 sflow answer <run-id> <step-id> <prompt-id> <n>
+sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # record a person's answer
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -224,6 +225,23 @@ A run with a retried step can only be read by sflow 0.10.0 or later; older versi
 Only explicit `done` reports advance dependencies. A report is an agent's claim, so review its actual diff and checks. Finished sessions are archived and closed once no declared later round needs them; `logs` reads the retained archive. Worktrees stay on disk for inspection and manual commit/merge. The runner does not automatically commit or merge them.
 
 Run records live at `~/.local/state/session-flow/runs/<id>` (`SFLOW_HOME` overrides this); OCS messages use one `sflow-<id>` channel per run. These records may contain private task text. Keep them out of git. All workers share your OS account; the protocol does not defend against malicious same-user processes.
+
+## Steps for people and approvals
+
+A workflow can wait for a person. Neither kind of step starts an agent, takes a slot or times out.
+
+```json
+{ "id": "rotate-key", "agent": "person", "owner": "Ann Example", "cwd": ".", "prompt": "Rotate the staging key and say when it is live." },
+{ "id": "approve", "agent": "approval", "cwd": ".", "dependsOn": ["implement"], "prompt": "Publish this change to customers?" }
+```
+
+An **approval** opens its own tab (in Rex or tmux). The page shows the question, the results so far, the changed files and what runs next. Type the 4-digit number on the page and press Enter to approve, or `n` and an optional reason to reject; `d` shows the full changes. A run you started in a terminal asks there too. Without tabs, open it with `sflow view <run-id> <step-id>`. The approval covers exactly what was shown: if the files change before the next step starts, sflow asks again. Rejecting stops the steps after it; `sflow retry <run-id> <step-id> --note "…"` asks once more. If a step that was approved fails and is retried, sflow does not ask again unless the files changed.
+
+Approvals are taken only in a terminal, and sflow refuses inside a worker or an agent's shell. This stops mistakes and shortcuts, **not a deliberate bypass**: agents run under your own account, so a session set on it could type into a terminal of its own or edit the run record. Protect what cannot be undone with something agents do not hold, such as your release platform's own approval.
+
+A **person** step is recorded when the answer is in: `sflow mark <run-id> <step-id> done|failed --summary "…"`. An agent recording it for them must add `--source "where they said so"`, and the record shows that it did.
+
+Approvals exist only where a workflow file has them; no preset or template adds one. Runs with these steps need sflow 0.11.0 or later to read.
 
 ## Other machines
 

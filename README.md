@@ -83,6 +83,7 @@ Started inside Rex or your own tmux, `sflow run`, `start` and `resume` also open
 From another terminal or an agent:
 
 ```sh
+sflow board [<run-id>] [--json]      # open runs at a glance: who works, who waits for whom, what is stuck
 sflow runs [--cwd <dir>] [--json]    # recent runs, newest first, to find a run id
 sflow status <run-id>                # JSON; a waiting prompt appears on its step
 sflow answer <run-id> <step-id> <prompt-id> <n>

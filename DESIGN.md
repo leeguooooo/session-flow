@@ -101,6 +101,17 @@ A run becomes record version 6 when a step is first retried; other runs keep the
 sflow 0.9 and older report "invalid run record" for it and change nothing. Version 1 runs
 stay readable but cannot be retried.
 
+## Board
+
+`sflow board` (`board.ts`) sorts every step of the open runs into working, waiting (and for
+whom: the user's answer to a prompt, earlier steps, a busy host, a free slot), stuck or done.
+A step blocked only because an earlier one did not finish counts as waiting for that one. It
+reads the records and looks once at this machine's sessions; it does not read the channel,
+contact other hosts or write anything, so a report no driver has processed yet is not shown.
+A run is open until it is done or cancelled; one without a driver and without a step starting
+or ending for three days is only counted. The text is for people and has no commands in it,
+in Chinese or English like the tabs; `--json` adds the `next` command for the driving agent.
+
 ## Permissions and resource ownership
 
 Every worker gets its own `TMPDIR`, `sflow-<run>-<step>` in the system temp

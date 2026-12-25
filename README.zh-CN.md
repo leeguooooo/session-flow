@@ -77,6 +77,7 @@ sflow run .sflow/implement-review.json
 在另一个终端或由 agent 调用：
 
 ```sh
+sflow board [<run-id>] [--json]      # 看板：没做完的流程里谁在做、谁在等谁、卡在哪
 sflow runs [--cwd <目录>] [--json]   # 最近的运行，新的在前，用来找回 run ID
 sflow status <run-id>                # JSON；等待中的提示会出现在对应步骤上
 sflow answer <run-id> <step-id> <prompt-id> <n>

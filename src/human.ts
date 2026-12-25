@@ -16,7 +16,7 @@ import { stepLabel, type Lang } from "./lang";
 import { nudge } from "./pace";
 import { command } from "./process";
 import { resolveResult } from "./results";
-import { atomicWrite } from "./store";
+import { atomicWrite, saveRun } from "./store";
 import { isHuman, isNative, type Executed, type Run, type Step, type StepState } from "./types";
 
 export interface ApprovedWorkspace { step: string; path: string; inPlace?: true; base: string; tree: string; commit: string; changes: string[] }
@@ -40,21 +40,34 @@ function ancestors(run: Run, id: string, seen = new Set<string>()): Set<string> 
   for (const d of stepOf(run, id).dependsOn) if (!seen.has(d)) { seen.add(d); ancestors(run, d, seen); }
   return seen;
 }
+export const behindApproval = (run: Run, id: string) => [...ancestors(run, id)].some(d => stepOf(run, d).agent === "approval");
+// When `sflow add` put this step into the run; undefined for the steps it started with.
+export const addedAt = (run: Run, id: string) => run.changes?.find(c => c.added?.includes(id))?.at;
+// Added later, does something, and no approval comes before it although the run has approvals.
+// sflow cannot tell whether it matters, so it says so wherever the step is shown.
+export function unapproved(run: Run, step: Step): boolean {
+  return addedAt(run, step.id) !== undefined && (step.agent === "command" || step.policy === "workspace-write") && !behindApproval(run, step.id)
+    && (run.workflow.steps.some(s => s.agent === "approval") || !!run.changes?.some(c => c.dropped?.some(d => d.step.agent === "approval")));
+}
+export const unapprovedNote = (lang: Lang) => lang === "zh" ? "没有经过审批" : "not covered by any approval";
 const rootOf = (run: Run, step: Step) => stepOf(run, workspaceRoot(run.workflow.steps, step));
 
 // `known` is the approved content: a working directory that steps after the approval have begun to
 // change is no longer compared, because those changes are what was approved.
 export async function approvalContent(run: Run, step: Step, known?: ApprovalContent): Promise<ApprovalContent> {
-  const approvedAt = run.steps[step.id].finishedAt ?? Infinity, before = ancestors(run, step.id), roots = new Map<string, Step>(), started = new Set<string>();
+  const approvedAt = run.steps[step.id].finishedAt ?? Infinity, before = ancestors(run, step.id), roots = new Map<string, Step>(), started = new Set<string>(), foreign = new Set<string>();
   for (const s of run.workflow.steps) if (s.policy === "workspace-write") {
     const root = rootOf(run, s);
     if (before.has(s.id) && run.steps[s.id].status !== "skipped") roots.set(root.id, root);
-    if ((run.steps[s.id].startedAt ?? -1) >= approvedAt && ancestors(run, s.id).has(step.id)) started.add(root.id);
+    if ((run.steps[s.id].startedAt ?? -1) < approvedAt) continue;
+    // A step added after the decision was never on the page, so what it changes was not approved.
+    if ((addedAt(run, s.id) ?? -1) >= approvedAt) foreign.add(root.id);
+    else if (ancestors(run, s.id).has(step.id)) started.add(root.id);
   }
   const workspaces: ApprovedWorkspace[] = [];
   for (const root of roots.values()) {
     const old = known?.workspaces.find(w => w.step === root.id);
-    if (old && started.has(root.id)) { workspaces.push(old); continue; }
+    if (old && started.has(root.id) && !foreign.has(root.id)) { workspaces.push(old); continue; }
     const path = root.inPlace ? root.cwd : join(run.dir, root.id, "worktree"), priv = join(run.dir, "objects");
     if (!existsSync(path)) throw new Error(`${path} is gone`);
     const f = await freeze(path, priv), base = root.inPlace ? f.head : run.steps[root.id].start?.head ?? f.head;
@@ -68,8 +81,26 @@ export async function approvalContent(run: Run, step: Step, known?: ApprovalCont
       const s = run.steps[id], full = s.result ? resolveResult(run, id, s.result) : {};
       return { step: id, status: s.status, summary: String((full as { summary?: unknown }).summary ?? "").slice(0, 4000), sha256: hash(full) };
     }), workspaces,
-    next: known?.next ?? run.workflow.steps.filter(s => s.dependsOn.includes(step.id) && !["done", "skipped"].includes(run.steps[s.id].status)).map(s => ({ id: s.id, agent: s.agent, ...(s.command ? { command: s.command } : { prompt: s.prompt }), cwd: s.cwd,
-      ...(s.policy === "workspace-write" ? { writes: true as const } : {}), ...(s.host ? { host: s.host } : {}), ...(s.owner ? { person: s.owner } : {}) })) };
+    next: known?.next ?? nextSteps(run, step) };
+}
+// What the approval lets go on: the steps right after it, and every later one that was added to the
+// run, because nobody has seen those in the workflow file.
+function nextSteps(run: Run, step: Step): ApprovalContent["next"] {
+  return run.workflow.steps.filter(s => (s.dependsOn.includes(step.id) || (addedAt(run, s.id) !== undefined && ancestors(run, s.id).has(step.id))) && !["done", "skipped"].includes(run.steps[s.id].status)).map(s => ({ id: s.id, agent: s.agent, ...(s.command ? { command: s.command } : { prompt: s.prompt }), cwd: s.cwd,
+      ...(s.policy === "workspace-write" ? { writes: true as const } : {}), ...(s.host ? { host: s.host } : {}), ...(s.owner ? { person: s.owner } : {}) }));
+}
+// Steps were added or dropped: an approval that is being asked shows what follows it now. A
+// decision about the old page no longer matches, here or in settle.
+export async function refreshApprovals(run: Run): Promise<void> {
+  for (const step of run.workflow.steps) {
+    const s = run.steps[step.id];
+    if (step.agent !== "approval" || s.status !== "waiting") continue;
+    try {
+      if (JSON.stringify(loadContent(run, step.id).next) === JSON.stringify(nextSteps(run, step))) continue;
+      await ask(run, step, CHANGED);
+    } catch (e) { s.status = "blocked"; s.error = `cannot tell what is being approved: ${(e as Error).message}`; }
+    saveRun(run);
+  }
 }
 // The hash the user's decision names. It covers the files, not the id of the snapshot that holds them.
 export const contentHash = (c: ApprovalContent) => hash(c);
@@ -201,6 +232,10 @@ export function approvalLines(run: Run, c: ApprovalContent, code: string, lang: 
     lines.push(...indent(`${name(n.id)}${n.command ? `${say("：执行命令", ": runs")}${where}${say("：", ": ")}${shown(argv(n.command), 8000)}` : n.person ? say(`：由 ${n.person} 来做`, `: done by ${n.person}`) : n.agent === "approval" ? say("：再问你一次", ": asks you again")
       : `${say("：由 ", ": ")}${n.agent}${where}${say("：", ": ")}${shown(n.prompt ?? "", 600)}`}`));
   }
+  // Not part of what is approved, so it is not in the content the decision names.
+  const beside = run.workflow.steps.filter(s => unapproved(run, s));
+  if (beside.length) lines.push("", say("流程开始后加了这些步骤，它们不等你批准（没有经过审批）：", "Added after the run started, and not waiting for your approval:"),
+    ...beside.flatMap(s => indent(`${name(s.id)}${say("：", ": ")}${s.command ? shown(argv(s.command), 2000) : `${s.agent}${say("，会改文件：", ", changes files: ")}${shown(s.prompt, 300)}`}`)));
   lines.push("", say(`批准：输入 ${code}，按回车`, `To approve: type ${code} and press Enter`), say("拒绝：输入 n，按回车；想写原因就写在 n 后面，例如：n 先别发", "To reject: type n and press Enter; add a reason after it if you like, for example: n not yet"));
   return lines;
 }

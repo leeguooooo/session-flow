@@ -8,6 +8,7 @@ import { resolveResult, resultFile } from "./results";
 import { nativeActor, validProof } from "./protocol";
 import { Pace } from "./pace";
 import { approvalStale, ask, settle } from "./human";
+import { pendingChanges, takeChanges } from "./changes";
 import { isHuman, isNative, type Agent } from "./types";
 import type { Run, SessionRuntime, Step, StepState, Transport, TaskEvent, Message, WorkerEvent } from "./types";
 
@@ -145,6 +146,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     }
     run.status = "cancelled"; saveRun(run); return;
   }
+  await takeChanges(run);
   const sender = `sflow-${run.id}`;
   const rows = await transport.read(run.channel, sender);
   if (runtime.remoteRows) {
@@ -298,6 +300,8 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     catch (e) { s.status = "uncertain"; s.uncertainty = "launch"; s.error = String(e); }
     saveRun(run);
   }
+  // A request that arrived during this look may add steps: the run does not end before it is read.
+  if (pendingChanges(run).length) { saveRun(run); return; }
   if (Object.values(run.steps).every(s => finished(s.status))) {
     run.status = "done";
     for (const step of run.workflow.steps) { await runtime.stop(run, step.id); run.steps[step.id].lifecycle = "closed"; }

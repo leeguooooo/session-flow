@@ -31,12 +31,19 @@ function integer(value: unknown, fallback: number, min: number, max: number): nu
   if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) throw new Error(`expected integer ${min}..${max}`);
   return v;
 }
+const MAX_STEPS = 100;
 export function parseWorkflow(value: unknown, base: string): Workflow {
   const o = object(value);
   if (o.version !== 1) throw new Error("workflow version must be 1");
   if (typeof o.name !== "string" || !ID.test(o.name)) throw new Error("invalid workflow name");
-  if (!Array.isArray(o.steps) || !o.steps.length || o.steps.length > 100) throw new Error("expected 1..100 steps");
-  const steps: Step[] = o.steps.map((value) => {
+  const steps = parseSteps(o.steps, base);
+  checkSteps(steps);
+  return { version: 1, name: o.name, concurrency: integer(o.concurrency, 2, 1, 16), prefixWarmupMs: integer(o.prefixWarmupMs, 0, 0, 5000), steps };
+}
+// Each step by itself: its fields, its directory. How steps fit together is checkSteps.
+export function parseSteps(values: unknown, base: string): Step[] {
+  if (!Array.isArray(values) || !values.length || values.length > MAX_STEPS) throw new Error(`expected 1..${MAX_STEPS} steps`);
+  return values.map((value): Step => {
     const s = object(value);
     if (typeof s.id !== "string" || !ID.test(s.id)) throw new Error("invalid step id");
     const isCommand = s.agent === "command", human = s.agent === "person" || s.agent === "approval";
@@ -121,6 +128,11 @@ export function parseWorkflow(value: unknown, base: string): Workflow {
       timeoutSeconds: integer(s.timeoutSeconds, 1800, 10, 86400),
       readyTimeoutSeconds: integer(s.readyTimeoutSeconds, 90, 5, 600) };
   });
+}
+// The graph: names, dependencies, and who may use a directory or session when. Also run over the
+// whole of a run that gets more steps (changes.ts).
+export function checkSteps(steps: Step[]): void {
+  if (!steps.length || steps.length > MAX_STEPS) throw new Error(`expected 1..${MAX_STEPS} steps`);
   const byId = new Map(steps.map(s => [s.id, s]));
   if (byId.size !== steps.length) throw new Error("duplicate step id");
   const visited = new Set<string>(), visiting = new Set<string>();
@@ -179,7 +191,6 @@ export function parseWorkflow(value: unknown, base: string): Workflow {
     if (sessionRoot(steps, a) === sessionRoot(steps, b) && !ancestors(a.id).has(b.id) && !ancestors(b.id).has(a.id))
       throw new Error(`${a.id} and ${b.id}: reused sessions must be dependency ordered`);
   }
-  return { version: 1, name: o.name, concurrency: integer(o.concurrency, 2, 1, 16), prefixWarmupMs: integer(o.prefixWarmupMs, 0, 0, 5000), steps };
 }
 
 // The step that owns the worktree a write step works in (itself, or the end of a workspace chain).

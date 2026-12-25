@@ -5,6 +5,7 @@
 // and hold no commands; `next` is for the agent that drives the runs.
 import { attemptOf } from "./attempts";
 import { DEPENDENCY_BLOCKED } from "./engine";
+import { unapproved, unapprovedNote } from "./human";
 import { stepLabel, type Lang } from "./lang";
 import type { Menu } from "./prompt";
 import { filterRuns, listRuns } from "./runs";
@@ -18,7 +19,7 @@ export type BoardState = "working" | "waiting" | "stuck" | "done";
 // slot: the run's own limit of steps at a time.
 // approval: the user's yes; person: the named one who does the step.
 export type WaitingFor = { kind: "approval"; request: string } | { kind: "person"; owner: string; request: string } | { kind: "user"; prompt: Menu } | { kind: "steps"; steps: string[] } | { kind: "host" } | { kind: "slot" };
-export interface BoardStep { id: string; agent: string; status: string; state: BoardState; attempt?: number; host?: string; since?: number; waitingFor?: WaitingFor; why?: string; next?: string }
+export interface BoardStep { id: string; agent: string; status: string; state: BoardState; attempt?: number; host?: string; since?: number; waitingFor?: WaitingFor; why?: string; next?: string; noApproval?: true }
 export interface BoardRun { id: string; short: string; name: string; cwds: string[]; status: string; driver: boolean; steps: BoardStep[]; next?: string }
 export interface Board { runs: BoardRun[]; older: number; unreadable: string[] }
 interface Look { exists(run: Run, id: string): Promise<boolean>; waitingOnPrompt(run: Run, id: string): Promise<Menu | null> }
@@ -35,7 +36,7 @@ export async function boardRun(run: Run, driver: boolean, look: Look): Promise<B
 async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Promise<BoardStep> {
   const s = run.steps[step.id], short = run.id.slice(0, 8);
   const as = (state: BoardState, more: Partial<BoardStep> = {}): BoardStep => ({ id: step.id, agent: step.agent, status: s.status, state,
-    ...(attemptOf(s) > 1 ? { attempt: attemptOf(s) } : {}), ...(s.host ? { host: s.host } : {}), ...more });
+    ...(attemptOf(s) > 1 ? { attempt: attemptOf(s) } : {}), ...(s.host ? { host: s.host } : {}), ...(unapproved(run, step) ? { noApproval: true as const } : {}), ...more });
   const upstream = step.dependsOn.filter(d => !["done", "skipped"].includes(run.steps[d].status));
   if (FINISHED.has(s.status)) return as("done", s.finishedAt ? { since: s.finishedAt } : {});
   if (s.status === "waiting") {
@@ -90,6 +91,7 @@ const REASON: Record<string, string> = { "its session is gone and nothing drives
 
 export function renderBoard(board: Board, lang: Lang, now = Date.now()): string[] {
   const zh = lang === "zh", say = (z: string, e: string) => zh ? z : e, lines: string[] = [];
+  const mark = (s: BoardStep) => s.noApproval ? say(`（${unapprovedNote("zh")}）`, ` (${unapprovedNote("en")})`) : "";
   const all = board.runs.flatMap(r => r.steps), count = (g: Group) => all.filter(s => groupOf(s) === g).length;
   if (!board.runs.length) lines.push(say("没有进行中的流程。", "No open runs."));
   else {
@@ -101,8 +103,8 @@ export function renderBoard(board: Board, lang: Lang, now = Date.now()): string[
     lines.push("", `${plain(run.name)} (${run.short}) · ` + say(`共 ${run.steps.length} 步，做完 ${done.length} 步`, `${done.length} of ${run.steps.length} steps done`)
       + (run.next ? say(" · 现在没人推进", " · nobody is driving it") : ""));
     for (const group of ["you", "stuck", "working", "waiting"] as Group[]) for (const s of run.steps.filter(s => groupOf(s) === group))
-      lines.push(`  ${TITLE[group][zh ? 0 : 1]}${say("：", ": ")}${stepLabel(s.id, lang)}${s.attempt ? say(`（第 ${s.attempt} 次）`, ` (attempt ${s.attempt})`) : ""}${say("，", ", ")}${detail(s, lang, now)}`);
-    if (done.length) lines.push(`  ${TITLE.done[zh ? 0 : 1]}${say("：", ": ")}${done.map(s => stepLabel(s.id, lang) + (s.status === "done" ? "" : s.status === "skipped" ? say("（跳过）", " (skipped)") : say("（已停止）", " (stopped)"))).join(say("、", ", "))}`);
+      lines.push(`  ${TITLE[group][zh ? 0 : 1]}${say("：", ": ")}${stepLabel(s.id, lang)}${s.attempt ? say(`（第 ${s.attempt} 次）`, ` (attempt ${s.attempt})`) : ""}${mark(s)}${say("，", ", ")}${detail(s, lang, now)}`);
+    if (done.length) lines.push(`  ${TITLE.done[zh ? 0 : 1]}${say("：", ": ")}${done.map(s => stepLabel(s.id, lang) + (s.status === "done" ? "" : s.status === "skipped" ? say("（跳过）", " (skipped)") : say("（已停止）", " (stopped)")) + mark(s)).join(say("、", ", "))}`);
   }
   if (board.older) lines.push("", say(`另有 ${board.older} 个没做完的流程，三天多没有动静，没有列出。`, `${board.older} more unfinished run(s) had no activity for over three days and are not listed.`));
   if (board.unreadable.length) lines.push("", say(`有 ${board.unreadable.length} 份记录读不出来，没有列出。`, `${board.unreadable.length} run record(s) could not be read and are not listed.`));

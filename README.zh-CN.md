@@ -82,6 +82,8 @@ sflow runs [--cwd <目录>] [--json]   # 最近的运行，新的在前，用来
 sflow status <run-id>                # JSON；等待中的提示会出现在对应步骤上
 sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # 登记同事的答复
+sflow add <run-id> <steps.json>       # 给没跑完的流程加步骤
+sflow drop <run-id> <step-id>... [--reason "…"]  # 去掉还没开始的步骤
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -211,6 +213,29 @@ sflow retry <run-id> <step-id> --note "这次改了什么"
 **等人做的步骤**，对方答复后登记：`sflow mark <run-id> <step-id> done|failed --summary "…"`。由 agent 代为登记时必须加 `--source "在哪看到的"`，记录里会写明是代登记的。
 
 只有流程文件里写了审批才会有，预设和模板都不带。含这两种步骤的运行要 sflow 0.11.0 及以上才能读。
+
+## 流程跑到一半，加步骤或去掉步骤
+
+```sh
+sflow add <run-id> more.json                      # 文件是 {"steps": [ … ]}，写法和流程文件一样
+sflow drop <run-id> docs announce --reason "这周不做了"
+```
+
+已有步骤的内容、依赖和结果都不会变。新步骤可以依赖任何已有步骤，做没做完都行，也可以依赖同一份文件里的其他新步骤。要在前面某个写步骤的目录里工作，就得排在所有已经用到这个目录的步骤后面。
+
+`drop` 只能去掉从没开始过的步骤。有别的步骤依赖它，就在同一条命令里一起写上。去掉的步骤名在这次运行里不能再用。
+
+一次改动要么全部生效，要么完全不生效。正在推进流程的进程下一次检查时会取走改动，命令会等到有结果才返回。一分钟内没被取走，命令就撤回请求，什么都不改。没有进程在推进时，改动会直接记下来，再用 `sflow resume <run-id>` 接着跑。worker 不能用这两条命令。
+
+流程里有审批时：
+
+- 审批还没给，排在它后面的新步骤会出现在审批页上。如果已经在问你了，会按新内容重新问。
+- 审批已经给过，排在它后面的新步骤前面要再加一个审批，可以写在同一份文件里。
+- 新步骤要执行命令或改文件，前面又没有审批，照样会跑。`add` 的输出、`status`、`board` 和还没批的审批页都会标明「没有经过审批」。如果命令和某个等审批的步骤完全一样，会被拒绝。
+
+撤不回的操作一定要排在审批后面。sflow 看不出一个步骤要不要紧。
+
+改过步骤的运行要 sflow 0.12.0 及以上才能读。写了 `"host": "any"` 的步骤，也可能用到后加步骤带进来的机器。
 
 ## 其他机器
 

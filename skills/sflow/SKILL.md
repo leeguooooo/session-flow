@@ -17,7 +17,7 @@ assignment instead of this skill. Never start a new run from inside a worker.
 ## Setup
 
 ```sh
-sflow version || use install sflow@0.11.0
+sflow version || use install sflow@0.12.0
 ```
 
 Without the use manager, download a matching archive from [GitHub Releases](https://github.com/leeguooooo/session-flow/releases), verify the SHA-256 sidecar, and put the binary on PATH.
@@ -193,6 +193,22 @@ With `--progress json`, a `waiting` event says who is waited for (`for`: `user` 
   - `--inspected "…"`: only after you looked at the original session and its worktree. Write what you actually saw. The old attempt may already have pushed or sent something; check, and tell the user if running it again could repeat that.
   - `--beyond-limit`: only when the user has seen why each attempt failed and asked for one more. Never add it on your own; one yes covers one attempt.
 - Agent steps on other machines, and commands with an unknown outcome, cannot be retried; start a new run.
+
+## Add or drop steps while it runs
+
+When new work turns up for a run that is still going, add it there instead of keeping the order in your head:
+
+```sh
+sflow add <run-id> more.json                       # {"steps": [...]} only, same fields as a workflow file
+sflow drop <run-id> <step-id>... --reason "why"    # only steps that never started; name their dependents too
+```
+
+- New steps may depend on any step of the run. Existing steps never change; to change one that has not started, drop it and add it under a new name.
+- The output has `next` when nothing drives the run: run that command, in the background like `sflow run`.
+- **Whatever cannot be undone goes behind an approval, also when you add it later.** Never use `add` to put such a step beside an approval, reword a command that waits for one, or drop an approval to get around it. sflow marks added commands and write steps that no approval covers, and cannot tell which of them matter; you can.
+- Do not add an approval for work that can be fully reverted, such as one more test run. Tell the user in your summary what ran without one.
+- After an approval that was already given, a new step needs a new approval before it (it can be in the same file). While an approval is open, adding steps after it asks the user again, so add them together.
+- A refusal changed nothing; fix what it names. "The run did not take the change" means the driver is busy or older than 0.12.0.
 
 ## Reporting back
 

@@ -66,6 +66,7 @@ export class Tabs {
     if (this.kind === "none" || this.off) return;
     for (const step of this.run.workflow.steps) {
       const s = this.run.steps[step.id];
+      if (!s) continue; // dropped while a tab was opening
       const approval = step.agent === "approval" && s.status === "waiting";
       if (approval) {
         const key = viewKey(this.run, step.id), once = `${key} ${s.approval?.sha256}`;

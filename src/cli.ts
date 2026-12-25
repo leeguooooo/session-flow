@@ -2,7 +2,8 @@
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { spawn } from "node:child_process";
-import { parseWorkflow } from "./config";
+import { parseSteps, parseWorkflow } from "./config";
+import { planChange, requestChange } from "./changes";
 import { createRun, loadRun, lockRun, saveRun } from "./store";
 import { OcsTransport } from "./ocs";
 import { TmuxRuntime, claudeSkipsPermissions, SKIP_PERMISSIONS_NOTICE } from "./runtime";
@@ -13,7 +14,7 @@ import { checked } from "./process";
 import { attemptOf } from "./attempts";
 import { describeRetry, finishRetries, retryStep } from "./retry";
 import { boardRun, openBoard, renderBoard, type Board } from "./board";
-import { decide, inAgent } from "./human";
+import { decide, inAgent, unapproved, unapprovedNote } from "./human";
 import { isHuman } from "./types";
 import { runMetrics } from "./metrics";
 import { resolveResult } from "./results";
@@ -42,8 +43,9 @@ const args = process.argv.slice(2);
 function print(value: unknown) { console.log(JSON.stringify(value, null, 2)); }
 function publicRun(run: ReturnType<typeof loadRun>, full = false) {
   return { version: run.version, id: run.id, name: run.workflow.name, status: run.status, channel: run.channel, ...(run.origin ? { origin: originSummary(run.origin) } : {}),
+    ...(run.changes?.length ? { changes: run.changes.map(c => ({ at: new Date(c.at).toISOString(), ...(c.added ? { added: c.added } : {}), ...(c.dropped ? { dropped: c.dropped.map(d => d.step.id) } : {}), ...(c.reason ? { reason: c.reason } : {}) })) } : {}),
     steps: Object.fromEntries(Object.entries(run.steps).map(([id, { token: _, retry: _r, result, attempts, ...state }]) => [id, {
-      ...state, ...(attempts?.length ? { attempts: attempts.map(({ result: old, ...a }) => ({ ...a, ...(old ? { result: { status: old.status, summary: String(old.summary ?? "").slice(0, 384),
+      ...state, ...(unapproved(run, run.workflow.steps.find(s => s.id === id)!) ? { approval: unapprovedNote(detectLang()) } : {}), ...(attempts?.length ? { attempts: attempts.map(({ result: old, ...a }) => ({ ...a, ...(old ? { result: { status: old.status, summary: String(old.summary ?? "").slice(0, 384),
         readFullResult: `sflow result ${run.id} ${id} --attempt ${a.attempt}` } } : {}) })) } : {}), ...(result ? { result: full ? result : { status: result.status, summary: String(result.summary ?? "").slice(0, 384),
         readFullResult: `sflow result ${run.id} ${id}` } } : {}),
       ...(state.startedAt ? { elapsedMs: Math.max(0, (state.finishedAt ?? Date.now()) - state.startedAt) } : {}),
@@ -76,7 +78,7 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
 function noteSkippedPermissions(workflow: ReturnType<typeof parseWorkflow>, mode: string) {
   if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host)) console.error(SKIP_PERMISSIONS_NOTICE);
 }
-const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "mark", "stop"]);
+const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "mark", "add", "drop", "stop"]);
 async function main() {
   const [cmd, arg, ...rest] = args;
   maybeNotice(pkg.version, cmd, cli);
@@ -105,6 +107,10 @@ sflow resume <run-id> [--progress …]  reconcile and continue; never recreate u
 sflow retry <run-id> <step-id> [--note "…"] [--from start|last]
                                      run one failed step again and continue; finished steps, the old
                                      attempt and its edits are kept. Refusals say what to check first
+sflow add <run-id> <steps.json>      add steps to a run that is still going: {"steps": [...]}, written as in
+                                     a workflow file; steps already in the run stay as they are
+sflow drop <run-id> <step-id>... [--reason "…"]
+                                     take out steps that never started; name what depends on them too
 sflow mark <run-id> <step-id> done|failed --summary "…" [--source "…"]
                                      record what the person of a "person" step did; an agent
                                      recording it for them must say where they said so
@@ -346,6 +352,32 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (via === "session" && !source?.trim()) throw new Error(`say where ${step.owner} said so: --source "…"`);
     decide(run, step, { status: status as "done" | "failed", summary, via, ...(source ? { source } : {}) });
     print({ step: id, recorded: status, owner: step.owner, by: via === "session" ? "main session" : "a terminal", ...(driverLive(run.dir) ? {} : { next: `nothing drives this run now; continue it with: sflow resume ${run.id}` }) }); return;
+  }
+  if (cmd === "add" || cmd === "drop") {
+    // What a run consists of is for whoever drives it to decide, not for one of its steps.
+    if (process.env.SFLOW_TOKEN && process.env.SFLOW_STEP_ID) throw new Error("a worker cannot add or drop steps; say what is missing in your report and let the main agent decide");
+    const reason = cmd === "drop" ? takeFlag(rest, "--reason") : undefined;
+    if (!rest.length || (cmd === "add" && rest.length !== 1) || rest.some(r => r.startsWith("--"))) throw new Error(cmd === "add" ? "add <run-id> <steps.json>" : 'drop <run-id> <step-id>... [--reason "…"]');
+    if (reason !== undefined && Buffer.byteLength(reason) > 4096) throw new Error("--reason takes at most 4 KiB");
+    const resume = (now: typeof run) => driverLive(now.dir) ? {} : { next: `nothing drives this run now; continue it with: sflow resume ${run.id}` };
+    if (cmd === "drop") {
+      const now = await requestChange(run, { drop: { steps: rest, ...(reason ? { reason } : {}) } });
+      print({ runId: run.id, dropped: [...new Set(rest)], ...resume(now) }); return;
+    }
+    const file = resolve(rest[0]), input = JSON.parse(readFileSync(file, "utf8"));
+    const extra = input && typeof input === "object" ? Object.keys(input).filter(k => k !== "steps") : [];
+    if (!input?.steps || extra.length) throw new Error(`the file holds only the new steps: {"steps": [...]}${extra.length ? `; remove ${extra.join(", ")}` : ""}`);
+    const added = parseSteps(input.steps, dirname(file)), only = { ...run.workflow, steps: added };
+    // Everything slow or likely to be refused is found out before the run is asked.
+    planChange(run, { add: { steps: added } });
+    noteSkippedPermissions(only, "text");
+    await preflight(requiredTools(runtime.binary, transport.binary, added.filter(s => !s.host).map(s => s.agent)));
+    const hosts = freezeHosts(only); await hostPreflight(only, hosts);
+    const now = await requestChange(run, { add: { steps: added, ...(hosts ? { hosts } : {}) } }), open = added.filter(s => unapproved(now, s)).map(s => s.id);
+    for (const line of describe(only).slice(1)) console.error(line);
+    const note = unapprovedNote(detectLang());
+    for (const id of open) console.error(`  ${id}: ${note}`);
+    print({ runId: run.id, added: added.map(s => s.id), ...(open.length ? { noApproval: { steps: open, note } } : {}), ...resume(now) }); return;
   }
   if (cmd === "retry") {
     // A worker must not decide that its own step, or another, runs again.

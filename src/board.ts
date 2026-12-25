@@ -62,7 +62,8 @@ async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Pro
   const why = String((s.result as { summary?: unknown } | undefined)?.summary ?? s.error ?? "");
   // The same advice as `sflow review`: an unknown outcome is looked at first, and what cannot be
   // retried is not offered for retry.
-  const next = s.status === "uncertain" || (step.host && isNative(step)) ? `sflow review ${short}`
+  const next = step.session && s.status === "blocked" && !s.result ? s.actor ? `sflow review ${short}` : `sflow retry ${short} ${step.id}`
+    : s.status === "uncertain" || (step.host && isNative(step)) ? `sflow review ${short}`
     : s.status === "failed" || s.result ? `sflow retry ${short} ${step.id}${observedProject(run, step) ? " --from last" : ""}` : `sflow resume ${short}`;
   return as("stuck", { why, next, ...(s.finishedAt ? { since: s.finishedAt } : {}) });
 }

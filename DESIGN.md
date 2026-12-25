@@ -148,6 +148,24 @@ from an agent it needs a source, and the result says who recorded it.
 Runs with such a step use record version 7. The host protocol is unchanged: these steps never
 leave the driving machine. Templates and presets cannot contain them.
 
+## Existing sessions
+
+A step with `session` (`adopt.ts`) is done by a session sflow did not open. It keeps the whole worker
+protocol: a committed assignment, a wrapper with its own token, a signed acceptance and one signed
+report. Only delivery differs. After the approval check and before the assignment is committed, sflow
+looks the id up in `ocs who` and compares the directory; the identity found (`adopted`) is the only
+actor whose events count. The prompt goes out as one `ocs dm`. Exit 0 is starting, not acceptance;
+"not woken" and "not sent" block the step; anything else, a crash while sending included, is
+`uncertain`. None is sent again, and a later signed report still counts.
+
+Such a session is outside the run's tmux: `stop` leaves it alone, no slot is counted, prompts on its
+screen are not read, and there is no readiness limit. It is looked up at most every 30 seconds and
+counts as gone after two minutes without a sighting, because OCS can miss a busy Codex task. sflow
+cannot confine it, so it counts as a step that may change files wherever approvals matter; its
+directory is not snapshotted. It may not share a checkout with an `inPlace` step, whose observation
+its edits would spoil. A retry gives the same session a new token; without a report, only
+`--inspected` admits it once the session had accepted. These runs use record version 9.
+
 ## Changing the steps of a run
 
 `sflow add`, `sflow drop` and `sflow first` (`changes.ts`) never write the run record beside a live driver. The

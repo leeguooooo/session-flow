@@ -17,7 +17,7 @@ import { nudge } from "./pace";
 import { command } from "./process";
 import { resolveResult } from "./results";
 import { atomicWrite, saveRun } from "./store";
-import { isHuman, isNative, type Executed, type Run, type Step, type StepState } from "./types";
+import { isHuman, isNative, mayWrite, type Executed, type Run, type Step, type StepState } from "./types";
 
 export interface ApprovedWorkspace { step: string; path: string; inPlace?: true; base: string; tree: string; commit: string; changes: string[] }
 // Everything the user is shown. Its hash is what a decision is about.
@@ -27,7 +27,7 @@ export interface ApprovalContent {
   again?: Executed[];
   results: { step: string; status: string; summary: string; sha256: string }[];
   workspaces: ApprovedWorkspace[];
-  next: { id: string; agent: string; command?: string[]; prompt?: string; cwd: string; writes?: true; host?: string[]; person?: string }[];
+  next: { id: string; agent: string; session?: string; command?: string[]; prompt?: string; cwd: string; writes?: true; host?: string[]; person?: string }[];
 }
 export interface Decision { version: 1; attempt: number; status: "done" | "failed"; summary: string; at: number; via: "terminal" | "session"; sha256?: string; tty?: string; source?: string }
 
@@ -46,7 +46,7 @@ export const addedAt = (run: Run, id: string) => run.changes?.find(c => c.added?
 // Added later, does something, and no approval comes before it although the run has approvals.
 // sflow cannot tell whether it matters, so it says so wherever the step is shown.
 export function unapproved(run: Run, step: Step): boolean {
-  return addedAt(run, step.id) !== undefined && (step.agent === "command" || step.policy === "workspace-write") && !behindApproval(run, step.id)
+  return addedAt(run, step.id) !== undefined && (step.agent === "command" || mayWrite(step)) && !behindApproval(run, step.id)
     && (run.workflow.steps.some(s => s.agent === "approval") || !!run.changes?.some(c => c.dropped?.some(d => d.step.agent === "approval")));
 }
 export const unapprovedNote = (lang: Lang) => lang === "zh" ? "没有经过审批" : "not covered by any approval";
@@ -87,7 +87,7 @@ export async function approvalContent(run: Run, step: Step, known?: ApprovalCont
 // run, because nobody has seen those in the workflow file.
 function nextSteps(run: Run, step: Step): ApprovalContent["next"] {
   return run.workflow.steps.filter(s => (s.dependsOn.includes(step.id) || (addedAt(run, s.id) !== undefined && ancestors(run, s.id).has(step.id))) && !["done", "skipped"].includes(run.steps[s.id].status)).map(s => ({ id: s.id, agent: s.agent, ...(s.command ? { command: s.command } : { prompt: s.prompt }), cwd: s.cwd,
-      ...(s.policy === "workspace-write" ? { writes: true as const } : {}), ...(s.host ? { host: s.host } : {}), ...(s.owner ? { person: s.owner } : {}) }));
+      ...(mayWrite(s) ? { writes: true as const } : {}), ...(s.session ? { session: s.session } : {}), ...(s.host ? { host: s.host } : {}), ...(s.owner ? { person: s.owner } : {}) }));
 }
 // Steps were added or dropped: an approval that is being asked shows what follows it now. A
 // decision about the old page no longer matches, here or in settle.
@@ -226,11 +226,14 @@ export function approvalLines(run: Run, c: ApprovalContent, code: string, lang: 
     for (const line of w.changes.slice(0, 20)) { const [kind, ...file] = line.split("\t"); lines.push(`  ${({ A: say("新增", "added"), D: say("删除", "deleted"), M: say("修改", "changed") } as Record<string, string>)[kind] ?? kind}  ${shown(file.join(" "), 200)}`); }
     if (w.changes.length > 20) lines.push(say(`  还有 ${w.changes.length - 20} 个`, `  and ${w.changes.length - 20} more`));
   }
+  // Nor is what such a session did pinned the way a worktree is, and the user should know.
+  for (const s of run.workflow.steps) if (s.session && ancestors(run, c.step).has(s.id) && run.steps[s.id].status !== "skipped")
+    lines.push("", say(`${stepLabel(s.id, lang)} 由 ${s.session} 在它自己的目录里做：${s.cwd}。那里的文件这一页没有列，批准后变了也不会重新问。`, `${stepLabel(s.id, lang)} was done by ${s.session} in its own directory, ${s.cwd}. The files there are not listed here, and you are not asked again if they change.`));
   lines.push("", c.next.length ? say("批准后会接着做：", "Once approved, this happens next:") : say("批准后没有后续步骤。", "No step follows this one."));
   for (const n of c.next) {
     const where = `${n.host ? say(`，在 ${n.host.join(" / ")} 上`, ` on ${n.host.join(" or ")}`) : ""}${n.writes ? say("，会改文件", ", changes files") : ""}`;
     lines.push(...indent(`${name(n.id)}${n.command ? `${say("：执行命令", ": runs")}${where}${say("：", ": ")}${shown(argv(n.command), 8000)}` : n.person ? say(`：由 ${n.person} 来做`, `: done by ${n.person}`) : n.agent === "approval" ? say("：再问你一次", ": asks you again")
-      : `${say("：由 ", ": ")}${n.agent}${where}${say("：", ": ")}${shown(n.prompt ?? "", 600)}`}`));
+      : `${say("：由 ", ": ")}${n.session ?? n.agent}${where}${say("：", ": ")}${shown(n.prompt ?? "", 600)}`}`));
   }
   // Not part of what is approved, so it is not in the content the decision names.
   const beside = run.workflow.steps.filter(s => unapproved(run, s));

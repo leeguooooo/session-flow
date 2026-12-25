@@ -246,6 +246,23 @@ A **person** step is recorded when the answer is in: `sflow mark <run-id> <step-
 
 Approvals exist only where a workflow file has them; no preset or template adds one. Runs with these steps need sflow 0.11.0 or later to read.
 
+## Give a step to a session that is already open
+
+```json
+{ "id": "check-logs", "agent": "claude", "session": "claude-1a2b3c4d", "cwd": "/path/it/works/in", "prompt": "Find out when the errors began and report the time." }
+```
+
+`session` is the OCS id of a running Claude, Codex or Pi session on this machine (`ocs who` lists them), and `agent` is its kind. When the step's turn comes, sflow checks that the session is there and works in `cwd` or below it, sends it the assignment once and waits for its report. If the session is missing or works elsewhere, the step stops there; sflow never opens another one in its place.
+
+- The session keeps its own directory, model and permissions. sflow does not confine it, make a worktree for it, answer its prompts or close it. `sflow stop` does not interrupt what it is doing either.
+- It takes no `concurrency` slot, and gets one step at a time from a run.
+- A busy session may finish its own work first. Default `timeoutSeconds` here is 14400 (4 hours), both for taking the step and, counted again, for doing it.
+- A message that did not wake it, or whose fate is unknown, is not sent again. The step stops, and goes on by itself if the session reports after all.
+- `sflow retry` can give a failed step to the same session again.
+- A step behind an approval is not sent before you approve. The approval page names the session, but does not list or watch the files of a session that worked earlier.
+
+Look at such a session with `ocs peek <id>`. Runs with these steps need this version of sflow or later to read.
+
 ## Change the steps of a run under way
 
 ```sh

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { checked, command, cleanEnv, quote } from "./process";
 import { workspaceRoot } from "./config";
 import { attemptOf, sessionMembers, wrapperName } from "./attempts";
+import { writeWrapper } from "./adopt";
 import { freeze } from "./gitsync";
 import { saveRun } from "./store";
 import { stepWorkspace } from "./context";
@@ -128,19 +129,12 @@ export class TmuxRuntime implements SessionRuntime {
     // Codex intentionally filters inherited shell environment variables. A
     // per-worker protocol wrapper restores only this run's context; no global
     // shell_environment_policy override or credential inheritance is required.
-    const protocol = join(dir, wrapperName(state));
+    const protocol = writeWrapper(run, step, this.cli);
     // A private temp directory the worker may write, so tests that create temp files run without a
     // sandbox approval (Codex excludes /tmp and the inherited TMPDIR; this one is added explicitly).
     // It sits in the system temp, not in sflow's state: a project must never be inside that.
     const tmp = join(tmpdir(), `sflow-${run.id.slice(0, 8)}-${step.id}${attemptOf(state) > 1 ? `.${attemptOf(state)}` : ""}`);
     mkdirSync(tmp, { mode: 0o700, recursive: true });
-    const contextEnv: Record<string, string> = {
-      SFLOW_HOME: process.env.SFLOW_HOME ?? join(homedir(), ".local/state/session-flow"),
-      SFLOW_RUN_ID: run.id, SFLOW_STEP_ID: step.id, SFLOW_TOKEN: state.token,
-      SFLOW_OCS_BIN: process.env.SFLOW_OCS_BIN ?? "ocs",
-    };
-    if (process.env.OCS_HOME) contextEnv.OCS_HOME = process.env.OCS_HOME;
-    writeFileSync(protocol, `#!/bin/sh\n${Object.entries(contextEnv).map(([k, v]) => `export ${k}=${quote(v)}`).join("\n")}\nexec ${this.cli.map(quote).join(" ")} "$@"\n`, { mode: 0o700 });
     // Share cwd/tool set, but keep the approved command scoped to this step.
     const cliText = quote(protocol);
     const prompt = `Session Flow worker. Run ${cliText} task once; execute only its returned assignment. Stop if it fails.

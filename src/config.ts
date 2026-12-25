@@ -32,6 +32,7 @@ function integer(value: unknown, fallback: number, min: number, max: number): nu
   return v;
 }
 const MAX_STEPS = 100;
+const SESSION = /^(?:(claude)-[0-9a-f]{8}|(codex|pi)-[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/;
 export function parseWorkflow(value: unknown, base: string): Workflow {
   const o = object(value);
   if (o.version !== 1) throw new Error("workflow version must be 1");
@@ -70,6 +71,13 @@ export function parseSteps(values: unknown, base: string): Step[] {
       if (s.policy !== undefined && s.policy !== "read-only") throw new Error(`${s.id}: a command step runs in an owned directory; workspace-write policy does not apply`);
       s.prompt ??= `run ${(s.command as string[]).join(" ")}`;
     } else if (s.command !== undefined || s.artifacts !== undefined || s.allowFailure !== undefined || s.input !== undefined) throw new Error(`${s.id}: command, input, artifacts and allowFailure belong to agent: "command" steps`);
+    if (s.session !== undefined) {
+      const kind = typeof s.session === "string" ? SESSION.exec(s.session)?.[1] ?? SESSION.exec(s.session)?.[2] : undefined;
+      if (!kind) throw new Error(`${s.id}: session is the OCS id of a running Claude, Codex or Pi session, such as claude-1a2b3c4d (see ocs who)`);
+      if (s.agent !== kind) throw new Error(`${s.id}: ${s.session} is a ${kind} session, so agent must be ${kind}`);
+      const extra = ["model", "policy", "worktree", "inPlace", "workspace", "reuseSession", "host", "readyTimeoutSeconds"].filter(k => s[k] !== undefined);
+      if (extra.length) throw new Error(`${s.id}: ${extra.join(", ")} does not apply to a session that already exists; it works in its own directory, with its own model and permissions`);
+    }
     if (s.artifacts !== undefined && (!Array.isArray(s.artifacts) || s.artifacts.length > 64 ||
       s.artifacts.some(a => typeof a !== "string" || !a || isAbsolute(a) || a.split("/").includes("..") || a.includes("\0"))))
       throw new Error(`${s.id}: artifacts are paths inside the checkout`);
@@ -123,9 +131,9 @@ export function parseSteps(values: unknown, base: string): Step[] {
       ...(s.input !== undefined ? { input: s.input as "snapshot" | "none" } : {}),
       ...(s.artifacts ? { artifacts: s.artifacts as string[] } : {}), ...(s.allowFailure ? { allowFailure: true } : {}), ...(host ? { host: [...new Set(host as string[])].sort() } : {}), model: s.model as string | undefined, prompt: s.prompt, cwd,
       dependsOn: deps as string[], policy, worktree: s.worktree as boolean | undefined,
-      ...(s.inPlace ? { inPlace: true } : {}), ...(s.reuseSession !== undefined ? { reuseSession: s.reuseSession as string } : {}),
+      ...(s.inPlace ? { inPlace: true } : {}), ...(s.session !== undefined ? { session: s.session as string } : {}), ...(s.reuseSession !== undefined ? { reuseSession: s.reuseSession as string } : {}),
       ...(s.workspace !== undefined ? { workspace: s.workspace as string } : {}), ...(when ? { when } : {}), ...(expect ? { expect } : {}),
-      timeoutSeconds: integer(s.timeoutSeconds, 1800, 10, 86400),
+      timeoutSeconds: integer(s.timeoutSeconds, s.session !== undefined ? 14400 : 1800, 10, 86400),
       readyTimeoutSeconds: integer(s.readyTimeoutSeconds, 90, 5, 600) };
   });
 }
@@ -168,9 +176,15 @@ export function checkSteps(steps: Step[]): void {
   for (const c of steps.filter(s => s.agent === "command" && s.workspace !== undefined))
     for (const w of writers.get(workspaceRoot(steps, c)) ?? [])
       if (!ancestors(c.id).has(w) && !ancestors(w).has(c.id)) throw new Error(`${c.id} reads the worktree ${w} writes; order them with dependsOn`);
+  for (const s of steps.filter(s => s.session)) for (const w of steps.filter(w => w.inPlace)) {
+    const a = physical(s.cwd), b = physical(w.cwd);
+    // What an in-place step changed is told from snapshots, which that session's own edits would spoil.
+    if (a === b || a.startsWith(b + "/") || b.startsWith(a + "/")) throw new Error(`${s.id}: ${s.session} works in the checkout ${w.id} writes in place; use a worktree for ${w.id}`);
+  }
   for (const s of steps) {
     if (s.reuseSession) {
       const prev = byId.get(s.reuseSession);
+      if (prev?.session) throw new Error(`${s.id}: ${prev.id} is done by ${prev.session}; give ${s.id} the same session instead of reuseSession`);
       if (!prev || !ancestors(s.id).has(prev.id)) throw new Error(`${s.id}: reuseSession must name an ancestor`);
       if (JSON.stringify(s.host) !== JSON.stringify(prev.host)) throw new Error(`${s.id}: a reused session stays on one host; give it the same host as ${prev.id}`);
       if (s.agent === "agy" || s.agent !== prev.agent || s.model !== prev.model || s.policy !== prev.policy || effectiveWorkspace(steps, s) !== effectiveWorkspace(steps, prev))

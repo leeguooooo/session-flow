@@ -1,6 +1,7 @@
 // `sflow view <run> <step>`: a terminal's window onto one step. The agent keeps running in the run's
 // private tmux; this attaches to it, keeps a status line under it, and shows the outcome when the
 // session ends. It only reads the run record: closing it, or losing the terminal, changes nothing.
+import { ownSession } from "./adopt";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -217,6 +218,7 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
   if (step.agent === "approval") return approvalPage(runId, step, lang, env);
   if (step.agent === "person") throw new Error(`${stepId} is done by ${step.owner}, not in a session; see sflow board ${runId}`);
   if (step.agent === "command") throw new Error(`${stepId} is a command step without a session; see sflow logs ${runId} ${stepId}`);
+  if (step.session) throw new Error(ownSession(step));
   const host = run.steps[stepId].host;
   if (host && host !== "local") throw new Error(`${stepId} runs on ${host}; use sflow attach ${runId} ${stepId}`);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("view needs a terminal; use sflow logs or sflow status instead");

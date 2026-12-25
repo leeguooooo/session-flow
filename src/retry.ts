@@ -58,7 +58,13 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   }
   if (step.host && isNative(step)) throw new Error(`${id} is an agent step on another machine; retrying those is not supported yet. Start a new run`);
   const look = `look at the original first: sflow review ${short}, sflow logs ${short} ${id}${!isNative(step) ? "" : `, sflow attach ${short} ${id}`}`;
-  if (!isNative(step)) {
+  // Working in a session that is not sflow's to close: only its own report, or someone who looked, ends that.
+  const mayWork = !!step.session && s.actor !== undefined && !s.result;
+  if (step.session) {
+    if ((mayWork || s.status === "uncertain") && !o.inspected?.trim())
+      throw new Error(`${id} was given to ${step.session}, which may still work on it (${s.error ?? s.status}). Look first: ocs peek ${step.session}. If it has stopped, say what you saw: ${again} --inspected "…". Note: ${MAY_REPEAT}`);
+    if (o.stopWorker) throw new Error(`sflow did not open ${step.session} and does not close it; --stop-worker does not apply`);
+  } else if (!isNative(step)) {
     if (s.status === "uncertain" || (s.job && ["starting", "running", "exited"].includes(s.job.phase)))
       throw new Error(`whether ${id}'s command still runs on ${s.host ?? "its host"} is unknown (${s.error ?? s.status}); it cannot be retried. Check that machine, then start a new run`);
   } else {
@@ -73,7 +79,7 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
       if (sessionMembers(run, step).some(m => m.id !== id && ["starting", "running", "launching", "dispatching"].includes(run.steps[m.id].status))) throw new Error(`${id}'s session is in use by another step`);
     }
   }
-  if (o.inspected !== undefined && s.status !== "uncertain") throw new Error(`--inspected is only for a step whose outcome is unknown; ${id} is ${s.status}`);
+  if (o.inspected !== undefined && s.status !== "uncertain" && !mayWork) throw new Error(`--inspected is only for a step whose outcome is unknown; ${id} is ${s.status}`);
   const { ran, lines } = tries(run, id);
   if (ran >= MAX_ATTEMPTS && !o.beyondLimit)
     throw new Error(`${id} has been tried ${ran} times without finishing; stopping here for the user to decide:\n${lines.join("\n")}\nRead why it keeps failing and fix the cause, or change the task in a new run. Only if the user wants one more attempt: ${again} --beyond-limit`);
@@ -88,7 +94,7 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   } else if (step.policy === "workspace-write") plan = await worktreeSource(run, step, o.from ?? "start", again);
   else if (o.from) throw new Error(`--from is only for steps that write; ${id} does not`);
 
-  if (isNative(step) && !await sessionGone(run, id, runtime, processes)) {
+  if (isNative(step) && !step.session && !await sessionGone(run, id, runtime, processes)) {
     await runtime.stop(run, id);
     if (!await sessionGone(run, id, runtime, processes)) throw new Error(`${id}'s session could not be ended; not retrying`);
     // Taken after the worker is gone, so its last edits are in the copy.

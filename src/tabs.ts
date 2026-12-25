@@ -72,7 +72,7 @@ export class Tabs {
         const key = viewKey(this.run, step.id), once = `${key} ${s.approval?.sha256}`;
         if (this.asked.has(once) || viewerAlive(this.run, key)) continue;
         this.asked.add(once);
-      } else if (!isNative(step) || s.remote || !["starting", "running"].includes(s.status)) continue;
+      } else if (!isNative(step) || step.session || s.remote || !["starting", "running"].includes(s.status)) continue;
       const root = sessionLead(this.run, step), key = viewKey(this.run, root);
       if (!approval && (this.opened[key] || viewerAlive(this.run, key))) continue;
       try {

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { changedFiles, readSnapshot, snapshotDiff } from "./workspace";
+import { attemptOf } from "./attempts";
+import { observedProject, changedFiles, readSnapshot, snapshotDiff } from "./workspace";
 import { join } from "node:path";
 import { workspaceRoot } from "./config";
 import { command } from "./process";
@@ -14,6 +15,9 @@ export interface StepReview {
   worktree?: { path: string; branch?: string; exists: boolean; changes?: string[]; diffStat?: string };
   workspaceDelta?: { path: string; baseline: string; end?: string; changes?: string[]; diff?: string; warning: string };
   session: "open" | "closed";
+  // Earlier attempts that `sflow retry` archived, oldest first.
+  attempt?: number;
+  earlier?: { attempt: number; status: string; why: string; files: string; worktree?: string; branch?: string; note?: string; inspected?: string }[];
 }
 export interface RunReview { origin?: { template: string; scope: string; path: string; sha256: string }; runId: string; workflow: string; status: string; steps: StepReview[]; next: string[]; note: string }
 
@@ -32,6 +36,11 @@ export async function reviewRun(run: Run, runtime: SessionRuntime): Promise<RunR
     const s = run.steps[step.id];
     const review: StepReview = { id: step.id, agent: step.agent, ...(step.model ? { model: step.model } : {}), status: s.status,
       ...(s.actor ? { actor: s.actor } : {}), ...(s.error ? { error: s.error } : {}), session: "closed" };
+    if (s.attempts?.length) {
+      review.attempt = attemptOf(s);
+      review.earlier = s.attempts.map(a => ({ attempt: a.attempt, status: a.status, why: String(a.result?.summary ?? a.error ?? ""), files: a.dir,
+        ...(a.worktree ? { worktree: a.worktree, branch: a.branch } : {}), ...(a.note ? { note: a.note } : {}), ...(a.inspected ? { inspected: a.inspected } : {}) }));
+    }
     if (s.startedAt) review.elapsed = since((s.finishedAt ?? Date.now()) - s.startedAt);
     try { if (await runtime.exists(run, step.id)) review.session = "open"; } catch {}
     if (s.result) {
@@ -65,9 +74,9 @@ export async function reviewRun(run: Run, runtime: SessionRuntime): Promise<RunR
     if (["blocked", "uncertain"].includes(s.status) && review.session === "open")
       next.push(`${step.id}: look with sflow logs ${run.id} ${step.id} (or sflow status ${run.id} for a waiting prompt), then sflow resume ${run.id}`);
     else if (s.status === "uncertain")
-      next.push(`${step.id}: outcome unknown and never retried automatically; check its result before starting a new run`);
+      next.push(`${step.id}: outcome unknown and never retried automatically; find out what the original did before anything else (sflow retry ${run.id} ${step.id} says how)`);
     else if (["failed", "blocked"].includes(s.status) && s.result)
-      next.push(`${step.id}: reported ${s.status}; that is final for this run. Start a new run to retry`);
+      next.push(`${step.id}: ended ${s.status}. Fix the cause, then run only this step again: sflow retry ${run.id} ${step.id}${observedProject(run, step) ? " --from last" : ""}; finished steps are kept`);
     if (review.worktree?.exists && step.worktree)
       next.push(`${step.id}: worktree kept at ${review.worktree.path}; review it (git -C <path> diff), then commit/merge yourself or remove it with git worktree remove`);
   }
@@ -79,7 +88,7 @@ export function renderReview(r: RunReview): string[] {
   const lines = [`run ${r.runId} (${r.workflow}): ${r.status}`];
   if (r.origin) lines.push(`  template ${r.origin.template} (${r.origin.scope}), from ${r.origin.path}`);
   for (const s of r.steps) {
-    lines.push(`  ${s.id} — ${s.agent}${s.model ? ` (${s.model})` : ""}: ${s.status}${s.elapsed ? `, ${s.elapsed}` : ""}${s.session === "open" ? ", session still open" : ""}`);
+    lines.push(`  ${s.id} — ${s.agent}${s.model ? ` (${s.model})` : ""}: ${s.status}${s.attempt ? ` (attempt ${s.attempt})` : ""}${s.elapsed ? `, ${s.elapsed}` : ""}${s.session === "open" ? ", session still open" : ""}`);
     if (s.reported) {
       lines.push(`    worker reported: ${s.reported.summary}`);
       if (s.reported.checks !== undefined) lines.push(`    checks (as reported, not rerun): ${JSON.stringify(s.reported.checks).slice(0, 300)}`);
@@ -92,6 +101,7 @@ export function renderReview(r: RunReview): string[] {
     }
     if (s.worktree) lines.push(`    worktree: ${s.worktree.path}${s.worktree.exists ? ` — sflow sees ${s.worktree.changes?.length ?? 0} changed file(s)${s.worktree.diffStat ? ` (${s.worktree.diffStat})` : ""}` : " (gone)"}`);
     if (s.error) lines.push(`    note: ${s.error}`);
+    for (const a of s.earlier ?? []) lines.push(`    attempt ${a.attempt}: ${a.status}${a.why ? ` — ${a.why.slice(0, 300)}` : ""}; kept in ${a.files}${a.worktree ? `, its edits in ${a.worktree} (${a.branch})` : ""}${a.inspected ? `; seen before the retry: ${a.inspected}` : ""}`);
   }
   if (r.next.length) { lines.push("  next:"); for (const n of r.next) lines.push(`    - ${n}`); }
   lines.push(`  ${r.note}`);

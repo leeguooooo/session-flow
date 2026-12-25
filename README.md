@@ -206,7 +206,19 @@ sflow resume <run-id>
 sflow stop <run-id>
 ```
 
-Resume reconciles OCS reports before progressing. An uncertain send or worker creation is never retried automatically. A readiness timeout can leave a worker waiting for human intervention; handle the prompt, then resume. Terminal failure/blocked reports are final for that run. Use a new run for an intentional retry.
+Resume reconciles OCS reports before progressing. An uncertain send or worker creation is never retried automatically. A readiness timeout can leave a worker waiting for human intervention; handle the prompt, then resume. Nothing is retried by itself.
+
+When one step fails, fix the cause and run only that step again:
+
+```sh
+sflow retry <run-id> <step-id> --note "what changed"
+```
+
+Finished steps are kept, the steps after it go on, and the old attempt stays on disk with its log and edits (`sflow review` lists it; `sflow logs` and `sflow result` take `--attempt n`). A step that writes in a worktree starts over in a new copy of the files as they were before it first began, without commits you made in the project since; `--from last` copies the failed attempt's edits instead. With `--in-place` your checkout is never reset, so `--from last` is required. Ignored files such as `node_modules` are not copied.
+
+sflow refuses when it cannot tell that the old attempt is over, and says what to look at first. `--stop-worker` ends a session that never reported. `--inspected "what you saw"` is for a step whose outcome is unknown, and works only once sflow finds its session gone; the old attempt may already have pushed or sent something, and running it again may repeat that. After three attempts it stops for you to decide; `--beyond-limit` allows one more. Agent steps on other machines cannot be retried yet; start a new run for those.
+
+A run with a retried step can only be read by sflow 0.10.0 or later; older versions report `invalid run record` and leave it unchanged.
 
 Only explicit `done` reports advance dependencies. A report is an agent's claim, so review its actual diff and checks. Finished sessions are archived and closed once no declared later round needs them; `logs` reads the retained archive. Worktrees stay on disk for inspection and manual commit/merge. The runner does not automatically commit or merge them.
 

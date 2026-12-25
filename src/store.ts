@@ -31,7 +31,7 @@ export function loadRun(id: string): Run {
   if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("invalid run id");
   const dir = join(dataHome(), "runs", id);
   const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as Run;
-  if (![1, 2, 3, 4, 5].includes(run.version) || run.id !== id || run.dir !== dir) throw new Error("invalid run record");
+  if (![1, 2, 3, 4, 5, 6].includes(run.version) || run.id !== id || run.dir !== dir) throw new Error("invalid run record");
   if (basename(run.socket) !== "tmux.sock" || basename(dirname(run.socket)) !== `sf-${id.slice(0, 12)}`) throw new Error("invalid owned runtime socket path");
   if (existsSync(dirname(run.socket))) {
     const owner = lstatSync(dirname(run.socket));

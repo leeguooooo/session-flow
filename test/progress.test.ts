@@ -100,7 +100,7 @@ test("review separates what a worker claimed from what is left to do", async () 
   run.steps.check.status = "blocked"; run.steps.check.result = { status: "blocked", summary: "needs access" };
   const review = await reviewRun(run, fakeRuntime({}, []) as never);
   expect(review.steps[0]).toMatchObject({ id: "plan", agent: "claude", status: "done", elapsed: "5s", reported: { summary: "plan-ready" } });
-  expect(review.next.join("\n")).toContain("check: reported blocked; that is final for this run");
+  expect(review.next.join("\n")).toContain("check: ended blocked. Fix the cause, then run only this step again: sflow retry");
   const text = renderReview(review).join("\n");
   expect(text).toContain("checks (as reported, not rerun)");
   expect(text).toContain("Review the actual diff and rerun checks before accepting");

@@ -52,9 +52,54 @@ Write workers stay isolated. Dependency context is inline only up to 1 KiB per
 result and 4 KiB aggregate; larger fan-in is a SHA-256 manifest. The full evidence
 remains available for verification. Byte/message metrics are not token billing.
 
-Each step has one attempt. There is no automatic retry, model fallback, or reassignment. Use a new run for a deliberately repeated attempt after inspecting the original workers and outputs.
+There is no automatic retry, model fallback, or reassignment. The engine gives a step one attempt; a further one exists only when someone asks for it with `sflow retry` (see Retrying one step).
 
 Dependency outputs are data, not instructions. Small results are inline; large results are referenced by private local file and SHA-256. No automatic cherry-pick, merge, or push. Write steps default to isolated worktrees (inPlace is explicit opt-in) and retain their diffs for the main agent to review and commit. Review steps receive artifact paths from preceding workers.
+
+## Retrying one step
+
+`sflow retry <run> <step>` (`retry.ts`) runs one ended step again and drives the run on.
+Finished steps keep their results; steps that were blocked by this one return to pending.
+The engine never calls it and a worker is refused.
+
+Who qualifies. The old attempt must have a known end: `failed`, or `blocked` by a report or
+an unmet `expect`. sflow then closes the session and checks that it is gone. A step blocked
+without a report (a timeout) may still be working, so an open session refuses until
+`--stop-worker`. `uncertain` always refuses first and names the commands to look with;
+`--inspected "<what was seen>"` admits it only when sflow itself finds the session gone, and
+the words are recorded. A failed check counts as "still open", and so does a missing socket
+file while the process list still shows a server for it. A command whose outcome is unknown
+is not admitted, nor is an agent step on another host (the remote protocol has no retry yet).
+Three started attempts are the limit; `--beyond-limit` admits one more each time, and the
+refusal lists every attempt's reason for the user to decide on.
+
+Identity. An attempt has its own token, session name, wrapper file name, TMPDIR and command
+job id, and `sflow.task` carries its number. An old report fails the new token's proof; the
+actor of an earlier attempt cannot accept a later one (agy, whose actor is fixed, rests on
+the token and wrapper). A continuation round (`reuseSession`) is retried in a fresh session,
+recorded as `lead`; later rounds of the chain continue that one.
+
+Files. The old attempt moves to `<step>.<n>/` with its terminal log, observation snapshots and
+worktree (`git worktree move`, branch renamed `sflow/<run>/<step>.<n>`). The new worktree
+takes the old path, because earlier results and prompts name it. It holds the files the step
+first started from: the base commit for a step with its own worktree; for a step in an
+ancestor's worktree, a snapshot taken just before it started, since that work is uncommitted.
+Snapshots are commits in the run's `objects/`, never in the project; they include untracked
+files and leave out ignored ones. A snapshot that fails is noted in `startError` and only
+limits a later retry to `--from last`, which copies the previous attempt's files instead.
+Runs from before 0.10.0 have no snapshots: a step's own worktree restarts from its branch's
+first reflog entry, a shared one needs `--from last`. An in-place checkout is never reset, so
+it always needs `--from last` and starts observing from the checkout as it is.
+
+Crashes. The driver lock is taken before the record is loaded, so of two retries one is
+refused. The intent (`retry` on the step) is saved before the first file moves; every move
+checks what is already there, and one last write gives the step its new token and makes it
+runnable. The next `retry` or `resume` completes an interrupted one; until then nothing can
+start, so there is never a second session.
+
+A run becomes record version 6 when a step is first retried; other runs keep their version.
+sflow 0.9 and older report "invalid run record" for it and change nothing. Version 1 runs
+stay readable but cannot be retried.
 
 ## Permissions and resource ownership
 

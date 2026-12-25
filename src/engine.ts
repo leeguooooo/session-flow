@@ -1,4 +1,4 @@
-import { sessionRoot } from "./config";
+import { attemptOf, previousRound, sessionLead } from "./attempts";
 import { beginObservation, endObservation } from "./workspace";
 import { saveRun } from "./store";
 import { join } from "node:path";
@@ -9,6 +9,8 @@ import { nativeActor, validProof } from "./protocol";
 import { Pace } from "./pace";
 import type { Run, SessionRuntime, Step, StepState, Transport, TaskEvent, Message, WorkerEvent } from "./types";
 
+export const DEPENDENCY_BLOCKED = "dependency did not complete successfully";
+export const SLOTS_BLOCKED = "retained/blocked workers or jobs fill concurrency slots; inspect them and use higher concurrency in a new workflow";
 const active = new Set(["dispatching", "launching", "starting", "running"]);
 const terminal = new Set(["done", "failed", "blocked", "uncertain", "cancelled", "skipped"]);
 // A step waiting for a busy host can still start: the run keeps going while it waits.
@@ -48,7 +50,7 @@ export function parseBody(row: Message): unknown {
 }
 export function isTask(value: unknown, run: Run, stepId: string): value is TaskEvent {
   const e = value as TaskEvent | null;
-  return !!e && e.type === "sflow.task" && e.version === 1 && e.runId === run.id && e.stepId === stepId;
+  return !!e && e.type === "sflow.task" && e.version === 1 && e.runId === run.id && e.stepId === stepId && (e.attempt ?? 1) === attemptOf(run.steps[stepId]);
 }
 // A step placed on another host reports only through that host's channel (sequence numbers are per machine).
 function fromItsHost(run: Run, row: Message, stepId: string): boolean {
@@ -66,8 +68,10 @@ export function reconcile(run: Run, rows: Message[]) {
     if (!state || agent === "command" || !fromItsHost(run, row, e.stepId) || !validProof(e, state.token) || row.from !== e.actor ||
       !nativeActor(e.actor, agent, { runId: run.id, stepId: e.stepId })) continue;
     if (state.actor && state.actor !== e.actor) continue;
-    const definition = run.workflow.steps.find(s => s.id === e.stepId)!;
-    if (definition.reuseSession && (run.steps[definition.reuseSession].status !== "done" || run.steps[definition.reuseSession].actor !== e.actor)) continue;
+    // A new attempt is a new session: the one that ran an earlier attempt cannot be its worker.
+    if (agent !== "agy" && state.attempts?.some(a => a.actor === e.actor)) continue;
+    const previous = previousRound(run, run.workflow.steps.find(s => s.id === e.stepId)!);
+    if (previous && (run.steps[previous].status !== "done" || run.steps[previous].actor !== e.actor)) continue;
     // Only workers that this driver actually tried to create can report.
     if (["pending", "dispatching", "cancelled", "skipped"].includes(state.status)) continue;
     if (e.status === "accepted") {
@@ -100,7 +104,7 @@ function commandsRunning(run: Run): number {
 async function occupancy(run: Run, runtime: SessionRuntime): Promise<number> {
   const groups = new Map<string, Step[]>();
   for (const member of run.workflow.steps.filter(x => x.agent !== "command")) {
-    const root = sessionRoot(run.workflow.steps, member);
+    const root = sessionLead(run, member);
     groups.set(root, [...(groups.get(root) ?? []), member]);
   }
   let occupied = 0;
@@ -122,7 +126,7 @@ async function occupancy(run: Run, runtime: SessionRuntime): Promise<number> {
 // Nothing can free a slot: every one is held by a retained, blocked or uncertain worker or job.
 function stuck(run: Run, s: StepState) {
   if (Object.values(run.steps).some(x => active.has(x.status))) return false;
-  s.status = "blocked"; s.error = "retained/blocked workers or jobs fill concurrency slots; inspect them and use higher concurrency in a new workflow"; saveRun(run);
+  s.status = "blocked"; s.error = SLOTS_BLOCKED; saveRun(run);
   return true;
 }
 export async function tick(run: Run, runtime: SessionRuntime, transport: Transport) {
@@ -150,7 +154,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
   saveRun(run);
   for (const step of run.workflow.steps) {
     const s = run.steps[step.id];
-    if (s.status === "blocked" && s.error === "dependency did not complete successfully" && step.dependsOn.every(id => finished(run.steps[id].status))) {
+    if (s.status === "blocked" && s.error === DEPENDENCY_BLOCKED && step.dependsOn.every(id => finished(run.steps[id].status))) {
       s.status = "pending"; delete s.error; saveRun(run);
     }
     if (step.agent === "command") {
@@ -166,7 +170,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     if (s.status === "launching" || (s.status === "uncertain" && s.uncertainty === "launch")) {
       // Crash between creating the process and recording success: adopting the
       // one exact owned tmux session is safe; creating another is not.
-      if (step.reuseSession) {
+      if (previousRound(run, step)) {
         s.status = "uncertain"; s.uncertainty = "launch"; s.error = "continuation delivery unknown; wait for signed acceptance, no automatic resend";
       } else if (await runtime.exists(run, step.id)) { s.status = "starting"; delete s.uncertainty; delete s.error; }
       else { s.status = "uncertain"; s.uncertainty = "launch"; s.error = "creation outcome unknown; no automatic recreation"; }
@@ -202,7 +206,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     const s = run.steps[step.id];
     if (s.status !== "pending") continue;
     if (step.dependsOn.some(id => terminal.has(run.steps[id].status) && !finished(run.steps[id].status))) {
-      s.status = "blocked"; s.error = "dependency did not complete successfully"; saveRun(run); continue;
+      s.status = "blocked"; s.error = DEPENDENCY_BLOCKED; saveRun(run); continue;
     }
     if (!step.dependsOn.every(id => finished(run.steps[id].status))) continue;
     if (step.when) {
@@ -227,9 +231,9 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     // launched. This only enables compatible caching; it never claims a hit.
     if (group && Object.values(run.steps).some(other => other.prefixGroup === group && other.status === "starting" && Date.now() - (other.startedAt ?? 0) < (run.workflow.prefixWarmupMs ?? 0))) continue;
     // Stop only a whole worker group with no active or possible future round.
-    const occupied = await occupancy(run, runtime);
-    if (!step.reuseSession && occupied + commandsRunning(run) >= run.workflow.concurrency) { stuck(run, s); continue; }
-    if (step.reuseSession && run.steps[step.reuseSession].status !== "done") {
+    const occupied = await occupancy(run, runtime), previous = previousRound(run, step);
+    if (!previous && occupied + commandsRunning(run) >= run.workflow.concurrency) { stuck(run, s); continue; }
+    if (previous && run.steps[previous].status !== "done") {
       s.status = "blocked"; s.error = "reuseSession ancestor did not report done; no continuation"; saveRun(run); continue;
     }
     // Placement first: a continuation inherits its chain's host, where its retained worker lives.
@@ -242,7 +246,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       if ("error" in r) { s.status = "blocked"; s.error = r.error; saveRun(run); continue; }
       delete s.error; saveRun(run);
     }
-    if (step.reuseSession && (!runtime.continue || !await runtime.exists(run, step.id))) {
+    if (previous && (!runtime.continue || !await runtime.exists(run, step.id))) {
       s.status = "uncertain"; s.uncertainty = "worker"; s.error = "retained worker unavailable; no automatic recreation"; saveRun(run); continue;
     }
     try { await beginObservation(run, step); } catch (e) {
@@ -256,7 +260,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       // Ends a step whose assignment was never sent; a first round placed on a host gives its slot back.
       const unsent = async (status: "blocked" | "failed", error: string) => {
         s.status = status; s.error = error; saveRun(run);
-        if (s.remote && !step.reuseSession) await runtime.stop(run, step.id).catch(() => {});
+        if (s.remote && !previous) await runtime.stop(run, step.id).catch(() => {});
       };
       try { task = buildTask(run, step); } catch (e) { await unsent("blocked", `dependency evidence unavailable: ${String(e)}`); continue; }
       if (Buffer.byteLength(JSON.stringify(task)) > 99000) { await unsent("failed", "assignment exceeds OCS message limit; shorten prompt or dependency fan-in"); continue; }
@@ -268,7 +272,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     }
     s.status = "launching"; s.startedAt = Date.now(); s.prefixGroup = group; saveRun(run);
     try {
-      if (step.reuseSession) await runtime.continue!(run, step); else await runtime.create(run, step);
+      if (previous) await runtime.continue!(run, step); else await runtime.create(run, step);
       s.status = "starting"; s.lifecycle = "active";
     }
     catch (e) { s.status = "uncertain"; s.uncertainty = "launch"; s.error = String(e); }

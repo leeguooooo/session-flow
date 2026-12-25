@@ -77,7 +77,10 @@ sflow 从不替你提交、合并或删除 worktree。
 | 有提示在等回答 | 在 run 的终端里回答，或 `sflow answer <run-id> <step> <prompt-id> <n>`（id 从 `sflow status` 拿） |
 | 按了 Ctrl-C 或关了终端 | worker 还在跑；`sflow resume <run-id>` 会核对它们的报告并继续 |
 | "no acceptance within …" | 错误信息会引用 worker 屏幕上的内容（后端或登录错误），认不出就写原因未知；用 `sflow logs` 看，处理好后 `sflow resume <run-id>`，仍开着的 worker 会得到新的就绪窗口 |
-| worker 报告了 `failed` 或 `blocked` | 这次运行里是终态。把原因解决后新开一次运行，会用新的 worktree |
-| 步骤是 `uncertain`（派单或启动结果未知） | sflow 绝不自动重发或重建。用 `sflow review` 和 `sflow logs` 查清楚，然后 `sflow stop <run-id>`，再新开一次运行 |
+| worker 报告了 `failed` 或 `blocked` | 先解决原因，再 `sflow retry <run-id> <step> --note "这次改了什么"`；做完的步骤保留，写代码的步骤会新开一份 worktree |
+| 步骤是 `uncertain`（派单或启动结果未知） | sflow 绝不自动重发或重建。先用 `sflow review` 和 `sflow logs` 查清楚。如果原来那次确实没做完就结束了，用 `sflow retry <run-id> <step> --inspected "看到了什么"`；原来那次推送或发过的东西，可能会再来一次 |
+| 同一步已经跑过三次 | `sflow retry` 会停下来，列出每次失败的原因。由你决定改任务后新开一次运行，还是用 `--beyond-limit` 再放行一次 |
 
-没有自动"从某步重试"。想在新运行里复用某步已完成的结果，把需要的内容写进新步骤的 prompt，或者让它去读旧结果（`sflow result <旧 run> <step>`），并要求它先核实这些证据再使用。想在旧 worktree 的基础上继续，就先提交并把它的分支合并进项目（第 4 节），再从项目开新的运行。
+sflow 不会自动重跑。被替换的那次会留着：文件在 `<run>/<step>.1/`，改动在 `<step>.1/worktree`，分支是 `sflow/<run-id>/<step>.1`。新的 worktree 在原来的路径，从这一步第一次开始前的文件开始；加 `--from last` 则从失败那次的改动开始。旧的 worktree 和分支不需要时，按第 4 节的办法删除。
+
+想改为在新运行里复用某步已完成的结果，把需要的内容写进新步骤的 prompt，或者让它去读旧结果（`sflow result <旧 run> <step>`），并要求它先核实这些证据再使用。想在旧 worktree 的基础上继续，就先提交并把它的分支合并进项目（第 4 节），再从项目开新的运行。

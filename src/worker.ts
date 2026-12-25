@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { loadRun } from "./store";
 import { isTask, parseBody } from "./engine";
-import { sessionRoot } from "./config";
+import { previousRound, sessionLead } from "./attempts";
 import { eventProof, validProof } from "./protocol";
 import { nudge } from "./pace";
 import type { Transport, WorkerEvent } from "./types";
@@ -22,15 +22,16 @@ export async function workerTask(transport: Transport) {
   const { run, state, step, stepId, token } = context();
   const actor = await transport.whoami(step.agent, { runId: run.id, stepId });
   if (state.actor && actor !== state.actor) throw new Error("worker identity changed");
-  const rows = await transport.read(run.channel, actor);
-  if (step.reuseSession) {
-    const previous = run.steps[step.reuseSession];
+  if (step.agent !== "agy" && state.attempts?.some(a => a.actor === actor)) throw new Error("this native session ran an earlier attempt of this step; a retry needs a new one");
+  const rows = await transport.read(run.channel, actor), before = previousRound(run, step);
+  if (before) {
+    const previous = run.steps[before];
     if (previous.status !== "done" || !previous.result || previous.actor !== actor) throw new Error("previous round is not done by this retained worker");
   }
   const claimedElsewhere = rows.some(row => {
     const e = parseBody(row) as WorkerEvent | null;
     return e?.type === "sflow.worker" && e.runId === run.id && e.stepId !== stepId && !!run.steps[e.stepId] && e.status === "accepted" &&
-      sessionRoot(run.workflow.steps, run.workflow.steps.find(s => s.id === e.stepId)!) !== sessionRoot(run.workflow.steps, step) &&
+      sessionLead(run, run.workflow.steps.find(s => s.id === e.stepId)!) !== sessionLead(run, step) &&
       e.actor === actor && row.from === actor && validProof(e, run.steps[e.stepId].token);
   });
   if (claimedElsewhere) throw new Error("this native session already accepted another step");

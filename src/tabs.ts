@@ -2,7 +2,7 @@
 // convenience on top of the run: any failure here costs one line of output and never a step.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sessionRoot } from "./config";
+import { sessionLead, viewKey } from "./attempts";
 import { stepLabel, type Lang } from "./lang";
 import { checked } from "./process";
 import { atomicWrite } from "./store";
@@ -64,14 +64,14 @@ export class Tabs {
     for (const step of this.run.workflow.steps) {
       const s = this.run.steps[step.id];
       if (step.agent === "command" || s.remote || !["starting", "running"].includes(s.status)) continue;
-      const root = sessionRoot(this.run.workflow.steps, step);
-      if (this.opened[root] || viewerAlive(this.run, root)) continue;
+      const root = sessionLead(this.run, step), key = viewKey(this.run, root);
+      if (this.opened[key] || viewerAlive(this.run, key)) continue;
       try {
         if (!await this.exists(this.run, step.id)) continue;
         const env: Record<string, string> = { SFLOW_LANG: this.lang };
         for (const key of ["PATH", "SFLOW_HOME", "SFLOW_TMUX_BIN"]) if (this.env[key]) env[key] = this.env[key]!;
         const id = await openTab(this.kind, { label: stepLabel(root, this.lang), cwd: step.cwd, argv: [...this.cli, "view", this.run.id, root], env }, this.env);
-        this.opened[root] = { kind: this.kind, id }; atomicWrite(this.path, { version: 1, tabs: this.opened });
+        this.opened[key] = { kind: this.kind, id }; atomicWrite(this.path, { version: 1, tabs: this.opened });
       } catch (e) {
         this.off = true;
         const why = (e as Error).message.split("\n")[0].slice(0, 200);

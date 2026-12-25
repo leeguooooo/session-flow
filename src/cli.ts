@@ -10,6 +10,8 @@ import { drive, reconcile } from "./engine";
 import { workerTask, workerReport, plainReport } from "./worker";
 import { listRuns, filterRuns, renderRuns, resolveRunId } from "./runs";
 import { checked } from "./process";
+import { attemptOf } from "./attempts";
+import { describeRetry, finishRetries, retryStep } from "./retry";
 import { runMetrics } from "./metrics";
 import { resolveResult } from "./results";
 import { preflight, requiredTools } from "./preflight";
@@ -37,8 +39,9 @@ const args = process.argv.slice(2);
 function print(value: unknown) { console.log(JSON.stringify(value, null, 2)); }
 function publicRun(run: ReturnType<typeof loadRun>, full = false) {
   return { version: run.version, id: run.id, name: run.workflow.name, status: run.status, channel: run.channel, ...(run.origin ? { origin: originSummary(run.origin) } : {}),
-    steps: Object.fromEntries(Object.entries(run.steps).map(([id, { token: _, result, ...state }]) => [id, {
-      ...state, ...(result ? { result: full ? result : { status: result.status, summary: String(result.summary ?? "").slice(0, 384),
+    steps: Object.fromEntries(Object.entries(run.steps).map(([id, { token: _, retry: _r, result, attempts, ...state }]) => [id, {
+      ...state, ...(attempts?.length ? { attempts: attempts.map(({ result: old, ...a }) => ({ ...a, ...(old ? { result: { status: old.status, summary: String(old.summary ?? "").slice(0, 384),
+        readFullResult: `sflow result ${run.id} ${id} --attempt ${a.attempt}` } } : {}) })) } : {}), ...(result ? { result: full ? result : { status: result.status, summary: String(result.summary ?? "").slice(0, 384),
         readFullResult: `sflow result ${run.id} ${id}` } } : {}),
       ...(state.startedAt ? { elapsedMs: Math.max(0, (state.finishedAt ?? Date.now()) - state.startedAt) } : {}),
     }])) };
@@ -70,7 +73,7 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
 function noteSkippedPermissions(workflow: ReturnType<typeof parseWorkflow>, mode: string) {
   if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host)) console.error(SKIP_PERMISSIONS_NOTICE);
 }
-const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "stop"]);
+const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "stop"]);
 async function main() {
   const [cmd, arg, ...rest] = args;
   maybeNotice(pkg.version, cmd, cli);
@@ -96,19 +99,22 @@ sflow run <workflow.json> [--progress text|json|none]
                                      create workers and drive the workflow; progress on stderr,
                                      typed numbers answer a worker's trust/approval prompt
 sflow resume <run-id> [--progress …]  reconcile and continue; never recreate uncertain workers
+sflow retry <run-id> <step-id> [--note "…"] [--from start|last]
+                                     run one failed step again and continue; finished steps, the old
+                                     attempt and its edits are kept. Refusals say what to check first
 sflow review <run-id> [--json]        what each step reported, what sflow saw, what is left to do
 sflow runs [--cwd dir] [--status s] [--json]  list recent runs (newest first) to find a run id
 sflow status <run-id>                reconcile explicit worker reports, print JSON
                                      (any command taking <run-id> accepts an unambiguous prefix)
 sflow stats <run-id>                 message counts and context bytes (not tokens)
-sflow result <run-id> <step-id>       read one complete result on demand
+sflow result <run-id> <step-id>       read one complete result on demand; --attempt n for an archived one
                                      run, start and resume open a tab per agent when started in Rex or
                                      tmux; --view none (or SFLOW_VIEW=none) turns that off
 sflow view <run-id> <step-id>         watch and use one step, with a status line and its result at the end
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
                                      choose option n of the prompt status reported
-sflow logs <run-id> <step-id>         capture its terminal output
+sflow logs <run-id> <step-id>         capture its terminal output; --attempt n for an archived one
 sflow stop <run-id>                  stop only this run's workers; retain artifacts
 sflow task                          worker: read assignment and report acceptance
 sflow report --file <result.json>    worker: report done/blocked/failed
@@ -241,7 +247,19 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (!arg) throw new Error(`${cmd} needs a run id; find it with: sflow runs`);
   const runId = resolveRunId(arg);
   if (runId !== arg) console.error(`run ${runId}`);
-  const run = loadRun(runId);
+  let run = loadRun(runId);
+  const attempt = ["result", "logs"].includes(cmd) ? takeFlag(rest, "--attempt") : undefined;
+  const past = attempt === undefined || !run.steps[rest[0]] || attempt === String(attemptOf(run.steps[rest[0]])) ? undefined
+    : run.steps[rest[0]].attempts?.find(a => String(a.attempt) === attempt) ?? (() => { throw new Error(`${rest[0]} has no attempt ${attempt}`); })();
+  if (past && cmd === "result") {
+    if (!past.result) throw new Error(`attempt ${past.attempt} reported no result (${past.status}: ${past.error ?? "no detail"})`);
+    print(resolveResult(run, rest[0], past.result)); return;
+  }
+  if (past && cmd === "logs") {
+    const saved = ["terminal.txt", "log.txt"].map(f => resolve(past.dir, f)).find(f => existsSync(f));
+    if (!saved) throw new Error(`attempt ${past.attempt} left no terminal output in ${past.dir}`);
+    console.log(readFileSync(saved, "utf8")); return;
+  }
   if (cmd === "result") {
     if (rest.length !== 1 || !run.steps[rest[0]]) throw new Error("valid step id required");
     reconcile(run, await transport.read(run.channel, `sflow-${run.id}`));
@@ -300,6 +318,32 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (json) print(review); else console.log(renderReview(review).join("\n"));
     return;
   }
+  if (cmd === "retry") {
+    // A worker must not decide that its own step, or another, runs again.
+    if (process.env.SFLOW_TOKEN && process.env.SFLOW_STEP_ID) throw new Error("a worker cannot retry steps; report blocked and let the main agent decide");
+    const usage = `retry <run-id> <step-id> [--from start|last] [--note "what changed"] [--stop-worker] [--inspected "what you saw"] [--beyond-limit] [--progress …] [--view …]`;
+    const bool = (name: string) => { const i = rest.indexOf(name); if (i < 0) return false; rest.splice(i, 1); return true; };
+    const stopWorker = bool("--stop-worker"), beyondLimit = bool("--beyond-limit"), from = takeFlag(rest, "--from"), note = takeFlag(rest, "--note"), inspected = takeFlag(rest, "--inspected");
+    const mode = progressMode(rest), viewKind = resolveView(takeFlag(rest, "--view"));
+    if (rest.length !== 1 || (from !== undefined && from !== "start" && from !== "last")) throw new Error(usage);
+    if ([note, inspected].some(t => t !== undefined && Buffer.byteLength(t) > 4096)) throw new Error("--note and --inspected take at most 4 KiB");
+    let unlock: () => void;
+    try { unlock = lockRun(run); }
+    catch (e) { throw new Error(`${(e as Error).message}. A step is retried between drivers: wait for that one to end, or end it with Ctrl-C (its workers keep running), then retry`); }
+    try {
+      // What the lock protects is the record as it is now, not as it was before waiting for it.
+      run = loadRun(run.id);
+      reconcile(run, await transport.read(run.channel, `sflow-${run.id}`)); saveRun(run);
+      let report;
+      try { report = await retryStep(run, rest[0], { from, note, stopWorker, inspected, beyondLimit }, runtime); }
+      catch (e) { throw new Error(run.steps[rest[0]]?.retry ? `the retry stopped part-way: ${(e as Error).message}. Nothing was started and nothing was deleted; run the same command again to finish it` : (e as Error).message); }
+      for (const line of describeRetry(run, report)) console.error(line);
+      noteSkippedPermissions(run.workflow, mode);
+      print({ runId: run.id, retried: { step: report.step, attempt: report.attempt, ...(report.from ? { from: report.from } : {}), previous: { status: report.kept.status, files: report.kept.dir, ...(report.kept.worktree ? { worktree: report.kept.worktree } : {}) }, warnings: report.warnings } });
+      await driveWatched(run, mode, viewKind);
+    } finally { unlock(); }
+    print(publicRun(run)); if (String(run.status) !== "done") { console.error(`See what is left: sflow review ${run.id}`); process.exitCode = 2; } return;
+  }
   if (rest.length) throw new Error("unexpected arguments");
   if (cmd === "status" || cmd === "stats") {
     // Read-only observer; the driver owns durable state mutations.
@@ -344,6 +388,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   }
   const unlock = lockRun(run);
   try {
+    run = loadRun(run.id);
     if (cmd === "stop") {
       for (const step of run.workflow.steps) {
         await runtime.stop(run, step.id);
@@ -353,6 +398,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     } else {
       if (run.status === "cancelled") throw new Error("cancelled runs cannot be resumed");
       if (existsSync(resolve(run.dir, "cancel.request"))) throw new Error("cancellation is pending; run sflow stop to finish cancelling before starting a new run");
+      for (const report of await finishRetries(run)) for (const line of describeRetry(run, report)) console.error(line);
       // A worker that missed its readiness window but is still open gets a fresh one: the same
       // session, no resend. Terminal reports and uncertain outcomes stay as they are.
       for (const step of run.workflow.steps) {

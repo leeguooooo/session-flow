@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { sessionRoot } from "./config";
+import { sessionLead, viewKey } from "./attempts";
 import { stepLabel, type Lang } from "./lang";
 import { Pace } from "./pace";
 import { command } from "./process";
@@ -25,7 +25,7 @@ export const plain = (text: string, max = 300) => text.replace(/[\x00-\x1f\x7f-\
 
 // One tab follows one native session. In a reuse chain that is several steps; show the latest started.
 export function currentStep(run: Run, root: string): string {
-  const members = run.workflow.steps.filter(s => sessionRoot(run.workflow.steps, s) === root);
+  const members = run.workflow.steps.filter(s => sessionLead(run, s) === root);
   return members.filter(s => run.steps[s.id].startedAt !== undefined).sort((a, b) => run.steps[a.id].startedAt! - run.steps[b.id].startedAt!).at(-1)?.id ?? root;
 }
 function minutes(ms: number, lang: Lang): string {
@@ -41,15 +41,15 @@ export function glance(run: Run, id: string, seen: { menu: Menu | null; driver: 
   const say = (phase: Phase, z: string, e: string, next?: string): Glance => ({ phase, text: `${at} · ${zh ? z : e}`, ...(next ? { next } : {}) });
   const now = seen.now ?? Date.now(), spent = minutes((s.finishedAt ?? now) - (s.startedAt ?? now), lang);
   if (s.status === "done") {
-    const root = sessionRoot(steps, steps.find(x => x.id === id)!);
-    return s.lifecycle !== "closed" && steps.some(x => sessionRoot(steps, x) === root && run.steps[x.id].status === "pending")
+    const root = sessionLead(run, steps.find(x => x.id === id)!);
+    return s.lifecycle !== "closed" && steps.some(x => sessionLead(run, x) === root && run.steps[x.id].status === "pending")
       ? say("retained", "做完了，留着等下一轮", "done, kept for a possible next round") : say("done", `做完了，用了${/^\d/.test(spent) ? " " : ""}${spent}`, `done in ${spent}`);
   }
   if (s.status === "cancelled" || s.status === "skipped") return say("stopped", s.status === "skipped" ? "跳过" : "已停止", s.status);
   if (["failed", "blocked", "uncertain"].includes(s.status)) {
     const word = { failed: ["失败", "failed"], blocked: ["受阻", "blocked"], uncertain: ["结果不明", "outcome unknown"] }[s.status as "failed" | "blocked" | "uncertain"];
     const why = plain(String((s.result as { summary?: unknown } | undefined)?.summary ?? s.error ?? ""), 120);
-    return say("trouble", `${word[0]}：${why}`, `${word[1]}: ${why}`, s.status !== "failed" && !s.result ? `sflow resume ${short}` : undefined);
+    return say("trouble", `${word[0]}：${why}`, `${word[1]}: ${why}`, s.status !== "failed" && !s.result ? `sflow resume ${short}` : `sflow retry ${short} ${id}`);
   }
   if (seen.menu) return say("needs-user", "等你确认，直接在这里选", "waiting for you: choose here");
   if (!seen.driver && run.status === "running") return say("no-driver", "流程没人推进，到终端里执行右边的命令", "nothing drives this run; use the command on the right", `sflow resume ${short}`);
@@ -103,10 +103,10 @@ const MARK: Record<Phase, string> = { working: "", "needs-user": "✋ ", trouble
 const STYLE: Record<Phase, string> = { working: "bg=colour236,fg=colour252", "needs-user": "bg=colour220,fg=colour16,bold", trouble: "bg=colour160,fg=colour231,bold", "no-driver": "bg=colour220,fg=colour16,bold",
   retained: "bg=colour236,fg=colour252", done: "bg=colour28,fg=colour231", stopped: "bg=colour236,fg=colour252" };
 
-const pidFile = (run: Run, root: string) => join(run.dir, ".views", `${root}.pid`);
-export function viewerAlive(run: Run, root: string): boolean {
+const pidFile = (run: Run, key: string) => join(run.dir, ".views", `${key}.pid`);
+export function viewerAlive(run: Run, key: string): boolean {
   try {
-    const pid = Number(readFileSync(pidFile(run, root), "utf8"));
+    const pid = Number(readFileSync(pidFile(run, key), "utf8"));
     if (!Number.isSafeInteger(pid) || pid < 1) return false;
     process.kill(pid, 0); return true;
   } catch { return false; }
@@ -133,10 +133,10 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
   const host = run.steps[stepId].host;
   if (host && host !== "local") throw new Error(`${stepId} runs on ${host}; use sflow attach ${runId} ${stepId}`);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("view needs a terminal; use sflow logs or sflow status instead");
-  const root = sessionRoot(run.workflow.steps, step), session = run.steps[root].session, label = stepLabel(root, lang);
+  const root = sessionLead(run, step), session = run.steps[root].session, key = viewKey(run, root), label = stepLabel(root, lang);
   const tmux = (...args: string[]) => command([rt.binary, "-S", run.socket, ...args]).catch(() => null);
   if (!await rt.exists(run, root) && run.steps[currentStep(run, root)].startedAt === undefined) throw new Error(`${stepId} has not started yet`);
-  mkdirSync(join(run.dir, ".views"), { recursive: true, mode: 0o700 }); writeFileSync(pidFile(run, root), String(process.pid), { mode: 0o600 });
+  mkdirSync(join(run.dir, ".views"), { recursive: true, mode: 0o700 }); writeFileSync(pidFile(run, key), String(process.pid), { mode: 0o600 });
 
   // Marks go only to a tab sflow opened itself, never to a window the user named.
   const inRex = !!env.REX_BLOCK && !env.TMUX, ownWindow = env.SFLOW_VIEW_TAB === "tmux" ? env.TMUX_PANE : undefined;
@@ -192,6 +192,12 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
         await child.exited; clearInterval(timer); process.off("SIGWINCH", resized);
       }
       drainInput();
+      run = loadRun(runId);
+      if (run.steps[root].session !== session) {
+        // `sflow retry` ended this session; the new attempt has a tab of its own.
+        console.log(lang === "zh" ? `\n${label}：这一次已留档，新的一次在另一个会话里。按回车关闭。` : `\n${label}: this attempt was archived; the new one runs in another session. Press Enter to close.`);
+        readLine(); return;
+      }
       if (await rt.exists(run, root)) {
         console.log(lang === "zh" ? `\n${label}：agent 还在跑。回车重新进入，输入 q 再回车关闭。` : `\n${label}: the agent is still running. Enter to go back in, q and Enter to close.`);
         const line = readLine();
@@ -210,5 +216,5 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
       console.log(["\x1b[2J\x1b[H" + (await outcomeLines(run, id, lang, driver)).join("\n"), "", lang === "zh" ? "按回车关闭。" : "Press Enter to close."].join("\n"));
       readLine(); return;
     }
-  } finally { rmSync(pidFile(run, root), { force: true }); }
+  } finally { rmSync(pidFile(run, key), { force: true }); }
 }

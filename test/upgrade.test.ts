@@ -99,7 +99,7 @@ test("skill copies are found with how to refresh them", () => {
 test("daily notice goes to stderr from the cache and stays quiet where it should", async () => {
   const cache = mkdtempSync(join(tmpdir(), "sf-upgrade-"));
   try {
-    for (const env of [{ CI: "1" }, { SFLOW_NO_UPDATE_CHECK: "1" }, { USE_NO_UPDATE_CHECK: "1" }]) expect(noticeDisabled(env, "status")).toBe(true);
+    for (const env of [{ CI: "1" }, { SFLOW_NO_UPDATE_CHECK: "1" }, { USE_NO_UPDATE_CHECK: "1" }, { USE_NO_AUTOUPDATE: "1" }]) expect(noticeDisabled(env, "status")).toBe(true);
     for (const cmd of ["upgrade", "version", "--help", "task", "report", "_update-check", undefined]) expect(noticeDisabled({}, cmd)).toBe(true);
     expect(noticeDisabled({}, "status")).toBe(false);
 

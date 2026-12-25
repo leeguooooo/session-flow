@@ -54,6 +54,9 @@ jobs:
     needs: build
     runs-on: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Take the local hand-off (self-hosted)
         if: ${{ (vars.USE_HOSTED_RUNNERS != 'true' && github.repository_owner == 'leeguooooo') }}
         run: |
@@ -66,6 +69,8 @@ jobs:
         with:
           merge-multiple: true
           path: release
+      - name: Add SHA256SUMS
+        run: sh scripts/release-assets.sh release
       - name: Publish assets
         env:
           GH_TOKEN: ${{ github.token }}

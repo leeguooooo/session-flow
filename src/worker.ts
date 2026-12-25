@@ -3,6 +3,7 @@ import { loadRun } from "./store";
 import { isTask, parseBody } from "./engine";
 import { sessionRoot } from "./config";
 import { eventProof, validProof } from "./protocol";
+import { nudge } from "./pace";
 import type { Transport, WorkerEvent } from "./types";
 import { resolveResult, storeResult } from "./results";
 
@@ -40,6 +41,7 @@ export async function workerTask(transport: Transport) {
   if (!events.some(e => e.actor === actor && e.status === "accepted")) {
     const e: Omit<WorkerEvent, "proof"> = { type: "sflow.worker", version: 1, runId: run.id, stepId, actor, status: "accepted" };
     await transport.send(run.channel, { ...e, proof: eventProof(e, token) }, actor);
+    nudge(run.dir);
   }
   return parseBody(tasks[0]);
 }
@@ -64,6 +66,7 @@ export async function workerReport(transport: Transport, result: unknown) {
   const resultRef = run.version >= 2 ? storeResult(run, stepId, r) : r;
   const e: Omit<WorkerEvent, "proof"> = { type: "sflow.worker", version: 1, runId: run.id, stepId, actor, status: r.status as WorkerEvent["status"], result: resultRef };
   await transport.send(run.channel, { ...e, proof: eventProof(e, token) }, actor);
+  nudge(run.dir);
   return { reported: true };
 }
 

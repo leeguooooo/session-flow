@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { buildTask, prefixGroup } from "./context";
 import { resolveResult, resultFile } from "./results";
 import { nativeActor, validProof } from "./protocol";
+import { Pace } from "./pace";
 import type { Run, SessionRuntime, Step, StepState, Transport, TaskEvent, Message, WorkerEvent } from "./types";
 
 const active = new Set(["dispatching", "launching", "starting", "running"]);
@@ -192,7 +193,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
         s.status = "blocked";
         s.error = `no acceptance within ${step.readyTimeoutSeconds}s; ${seen ? `the worker screen shows: ${seen}` : "cause unknown (no prompt or error recognised on screen)"}; inspect with sflow logs ${run.id} ${step.id}`;
         saveRun(run);
-      } else if (!await runtime.exists(run, step.id)) {
+      } else if (!await (runtime.alive?.(run, step.id) ?? runtime.exists(run, step.id)) && !await runtime.exists(run, step.id)) {
         s.status = "uncertain"; s.uncertainty = "worker"; s.error = "worker exited without an explicit completion report"; saveRun(run);
       }
     }
@@ -280,10 +281,11 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
   } else if (!Object.values(run.steps).some(s => active.has(s.status) || waitingForHost(s))) run.status = "blocked";
   saveRun(run);
 }
-export async function drive(run: Run, runtime: SessionRuntime, transport: Transport, intervalMs = 1000) {
+export async function drive(run: Run, runtime: SessionRuntime, transport: Transport, pace = new Pace(run)) {
   while (run.status === "running") {
     await tick(run, runtime, transport);
-    if (run.status === "running") await Bun.sleep(intervalMs);
+    pace.beat();
+    if (run.status === "running") await pace.wait();
   }
   return run;
 }

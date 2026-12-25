@@ -23,6 +23,9 @@ export class HostRouter implements SessionRuntime {
   private links = new Map<string, Link>();
   private hellos = new Map<string, { at: number; hello?: Hello; error?: string }>();
   private polled = new Map<string, number>();
+  // One capture answers both "is it there" and "what does it show" for the driver, the progress
+  // lines and the tabs, which would otherwise each start their own tmux (or ssh) every second.
+  private looks = new Map<string, { at: number; screen: Promise<string | null> }>();
   constructor(readonly local: TmuxRuntime, readonly cli: string[]) {}
   get binary() { return this.local.binary; }
 
@@ -293,12 +296,27 @@ export class HostRouter implements SessionRuntime {
   }
 
   // ---- SessionRuntime, routed ----
+  // The screen, or null when the session is gone. Shorter-lived than the fastest look, so every
+  // look of the driver is a new one.
+  private look(run: Run, id: string): Promise<string | null> {
+    const key = `${run.id}:${id}`, last = this.looks.get(key);
+    if (last && Date.now() - last.at < 900) return last.screen;
+    const screen = this.screen(run, id).catch(async e => { if (await this.exists(run, id)) throw e; return null; });
+    screen.catch(() => { if (this.looks.get(key)?.screen === screen) this.looks.delete(key); });
+    this.looks.set(key, { at: Date.now(), screen });
+    return screen;
+  }
+  async alive(run: Run, id: string) {
+    try { return await this.look(run, id) !== null; } catch { return this.exists(run, id); }
+  }
   async create(run: Run, step: Step) {
+    this.looks.clear();
     if (!this.remoteStep(run, step.id)) return this.local.create(run, step);
     const r = await this.link(run, run.steps[step.id].host!).call<{ cwd: string }>("rt", { runId: run.id, stepId: step.id, action: "create" }, 900_000);
     run.steps[step.id].cwd = r.cwd;
   }
   async continue(run: Run, step: Step) {
+    this.looks.clear();
     if (!this.remoteStep(run, step.id)) return this.local.continue(run, step);
     const link = this.link(run, run.steps[step.id].host!), prev = run.steps[step.reuseSession!];
     // The mirror needs the previous round's outcome, not this machine's path to its result file.
@@ -314,6 +332,7 @@ export class HostRouter implements SessionRuntime {
     return (await this.link(run, run.steps[id].host!).call<{ exists: boolean }>("rt", { runId: run.id, stepId: id, action: "exists" })).exists;
   }
   async stop(run: Run, id: string) {
+    this.looks.clear();
     const step = run.workflow.steps.find(x => x.id === id)!;
     if (step.agent === "command") return this.cancelCommand(run, step, "cancelled");
     if (!this.remoteStep(run, id)) return this.local.stop(run, id);
@@ -331,11 +350,13 @@ export class HostRouter implements SessionRuntime {
     return (await this.link(run, run.steps[id].host!).call<{ screen: string }>("rt", { runId: run.id, stepId: id, action: "screen" })).screen;
   }
   async keys(run: Run, id: string, keys: string[]) {
-    if (!this.remoteStep(run, id)) return this.local.keys(run, id, keys);
-    await this.link(run, run.steps[id].host!).call("rt", { runId: run.id, stepId: id, action: "keys", keys });
+    try {
+      if (!this.remoteStep(run, id)) return await this.local.keys(run, id, keys);
+      await this.link(run, run.steps[id].host!).call("rt", { runId: run.id, stepId: id, action: "keys", keys });
+    } finally { this.looks.clear(); }
   }
   async waitingOnPrompt(run: Run, id: string): Promise<Menu | null> {
-    try { return parseMenu(await this.screen(run, id)); } catch { return null; }
+    try { return parseMenu(await this.look(run, id) ?? ""); } catch { return null; }
   }
   async diagnose(run: Run, id: string) {
     try { return diagnoseScreen(await this.screen(run, id)); } catch { return null; }

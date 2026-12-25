@@ -68,6 +68,8 @@ sflow run .sflow/implement-review.json
 
 `sflow init` 按常见形态生成一份普通的工作流：`review`、`implement-review`、`plan-implement-review`、`implement-review-fix`（后三种要加 `--write`，因为会有 agent 在新的 git worktree 里改代码），或 `fan-out`（几个 agent 并行，最后一个汇总）。`implement-review-fix --rounds N`（默认 2）先审查改动；审查结论是 `needs-fix` 时，实现者在同一个 worktree 里修，再审一遍，最多 N 轮。用不到的轮次显示为 `skipped`；最后一轮审查仍是 `needs-fix` 时，运行以 `blocked` 结束，交给你决定。它会打印每步用的 agent、目录、依赖和写入策略；想换 agent 就改文件，或传 `--implement`/`--review`/`--agents`。其他形态就自己写工作流（见下文）；在 agent 对话里，`sflow` 技能会根据你的描述写好。
 
+有变化时 sflow 每秒检查一次，30 秒没变化就放慢到 5 秒一次。本机 worker 一上报就会立刻检查。步骤启动时和有提示等你回答时不会放慢。
+
 运行期间，`sflow run` 会打印每个步骤实际观察到的变化（启动、接单、完成、受阻），两分钟没动静会提醒一次。某个 worker 弹出信任、登录或审批提示时，问题和带编号的选项会直接显示在同一个终端里，输入数字回车就能回答。结束时会打印一份验收摘要：每步 worker 报告了什么（标明未经核实）、sflow 用 git 在 worktree 里实际看到了什么、还剩什么要处理。进度写到 stderr；stdout 仍是原来的 JSON（第一段是 run ID，最后一段是最终状态）。`--progress json` 改为输出 NDJSON 事件，`--progress none` 不输出进度。
 
 在 Rex 或你自己的 tmux 里执行 `sflow run`、`start` 或 `resume` 时，每个 agent 会话开始后会在后台多出一个标签，不抢焦点。标签里就是 agent 的原生界面，可以看、可以直接打字，确认提示也能在那里选。最下面一行写着这是第几步，在跑、等你确认、受阻还是没人推进，需要时给出接着执行的命令；标签名上也有对应的标记。这一步结束后标签换成结果页，按回车关闭。关掉标签不会停止 agent。`--view none` 或 `SFLOW_VIEW=none` 关闭自动开标签，`--view rex|tmux` 指定开在哪里。在其他终端、普通 SSH 和 CI 里不会开标签，输出和以前一样；想看时手动执行 `sflow view <run-id> <step-id>`。跑在其他机器上的步骤和命令步骤没有标签。中文环境下常见步骤的标签用中文名，可以用 `SFLOW_LANG=en|zh` 指定。

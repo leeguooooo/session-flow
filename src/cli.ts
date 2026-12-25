@@ -12,6 +12,7 @@ import { workerTask, workerReport, plainReport } from "./worker";
 import { driverLive, listRuns, filterRuns, renderRuns, resolveRunId } from "./runs";
 import { checked } from "./process";
 import { attemptOf } from "./attempts";
+import { ownSession } from "./adopt";
 import { describeRetry, finishRetries, retryStep } from "./retry";
 import { boardRun, openBoard, renderBoard, type Board } from "./board";
 import { decide, inAgent, unapproved, unapprovedNote } from "./human";
@@ -76,7 +77,7 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
 }
 // Checked before a run is created, so a mistyped value never surfaces as a blocked step.
 function noteSkippedPermissions(workflow: ReturnType<typeof parseWorkflow>, mode: string) {
-  if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host)) console.error(SKIP_PERMISSIONS_NOTICE);
+  if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host && !s.session)) console.error(SKIP_PERMISSIONS_NOTICE);
 }
 const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "mark", "add", "drop", "first", "stop"]);
 async function main() {
@@ -207,7 +208,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (dryRun) { print({ dryRun: true, ...plan }); return; }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
     noteSkippedPermissions(plan.workflow, progress);
-    await preflight(requiredTools(runtime.binary, transport.binary, plan.workflow.steps.filter(s => !s.host).map(s => s.agent)));
+    await preflight(requiredTools(runtime.binary, transport.binary, plan.workflow.steps.filter(s => !s.host && !s.session).map(s => s.agent)));
     const hosts = freezeHosts(plan.workflow); await hostPreflight(plan.workflow, hosts);
     const run = createRun(plan.workflow, plan.origin, hosts); print({ runId: run.id, channel: run.channel, origin: originSummary(plan.origin) });
     const unlock = lockRun(run);
@@ -236,7 +237,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     }
     if (process.platform === "win32") throw new Error("tmux adapter requires macOS/Linux");
     noteSkippedPermissions(workflow, mode);
-    await preflight(requiredTools(runtime.binary, transport.binary, workflow.steps.filter(s => !s.host).map(s => s.agent)));
+    await preflight(requiredTools(runtime.binary, transport.binary, workflow.steps.filter(s => !s.host && !s.session).map(s => s.agent)));
     const hosts = freezeHosts(workflow); await hostPreflight(workflow, hosts);
     const run = createRun(workflow, undefined, hosts); print({ runId: run.id, channel: run.channel });
     const unlock = lockRun(run);
@@ -298,8 +299,9 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (cmd === "attach" || cmd === "logs") {
     if (rest.length !== 1 || !run.steps[rest[0]]) throw new Error("valid step id required");
     if (isHuman(run.workflow.steps.find(x => x.id === rest[0])!)) throw new Error(`${rest[0]} is not done by an agent, so it has no session; see sflow review ${run.id}`);
+    const step = run.workflow.steps.find(x => x.id === rest[0])!;
+    if (step.session) throw new Error(ownSession(step));
     if (cmd === "logs") {
-      const step = run.workflow.steps.find(x => x.id === rest[0])!;
       if (step.agent === "command") {
         const log = resolve(run.dir, rest[0], "log.txt");
         if (existsSync(log)) { console.log(readFileSync(log, "utf8")); return; }
@@ -377,7 +379,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     // Everything slow or likely to be refused is found out before the run is asked.
     planChange(run, { add: { steps: added } });
     noteSkippedPermissions(only, "text");
-    await preflight(requiredTools(runtime.binary, transport.binary, added.filter(s => !s.host).map(s => s.agent)));
+    await preflight(requiredTools(runtime.binary, transport.binary, added.filter(s => !s.host && !s.session).map(s => s.agent)));
     const hosts = freezeHosts(only); await hostPreflight(only, hosts);
     const now = await requestChange(run, { add: { steps: added, ...(hosts ? { hosts } : {}) } }), open = added.filter(s => unapproved(now, s)).map(s => s.id);
     for (const line of describe(only).slice(1)) console.error(line);

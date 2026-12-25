@@ -71,8 +71,9 @@ export function reconcile(run: Run, rows: Message[]) {
     if (!state || !owner || !isNative(owner) || !fromItsHost(run, row, e.stepId) || !validProof(e, state.token) || row.from !== e.actor ||
       !nativeActor(e.actor, agent, { runId: run.id, stepId: e.stepId })) continue;
     if (state.actor && state.actor !== e.actor) continue;
+    if (owner.session && state.adopted?.actor !== e.actor) continue;
     // A new attempt is a new session: the one that ran an earlier attempt cannot be its worker.
-    if (agent !== "agy" && state.attempts?.some(a => a.actor === e.actor)) continue;
+    if (agent !== "agy" && !owner.session && state.attempts?.some(a => a.actor === e.actor)) continue;
     const previous = previousRound(run, run.workflow.steps.find(s => s.id === e.stepId)!);
     if (previous && (run.steps[previous].status !== "done" || run.steps[previous].actor !== e.actor)) continue;
     // Only workers that this driver actually tried to create can report.
@@ -106,7 +107,7 @@ function commandsRunning(run: Run): number {
 // so a finished worker never holds a slot that a later agent or command step needs.
 async function occupancy(run: Run, runtime: SessionRuntime): Promise<number> {
   const groups = new Map<string, Step[]>();
-  for (const member of run.workflow.steps.filter(isNative) as Step[]) {
+  for (const member of run.workflow.steps.filter(s => isNative(s) && !s.session) as Step[]) {
     const root = sessionLead(run, member);
     groups.set(root, [...(groups.get(root) ?? []), member]);
   }
@@ -185,7 +186,9 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     if (s.status === "launching" || (s.status === "uncertain" && s.uncertainty === "launch")) {
       // Crash between creating the process and recording success: adopting the
       // one exact owned tmux session is safe; creating another is not.
-      if (previousRound(run, step)) {
+      if (step.session) {
+        s.status = "uncertain"; s.uncertainty = "launch"; s.error ??= `whether ${step.session} got the assignment is unknown; it is not sent again`;
+      } else if (previousRound(run, step)) {
         s.status = "uncertain"; s.uncertainty = "launch"; s.error = "continuation delivery unknown; wait for signed acceptance, no automatic resend";
       } else if (await runtime.exists(run, step.id)) { s.status = "starting"; delete s.uncertainty; delete s.error; }
       else { s.status = "uncertain"; s.uncertainty = "launch"; s.error = "creation outcome unknown; no automatic recreation"; }
@@ -205,15 +208,17 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       // it is answered; the step timeout still bounds the whole wait.
       if (s.status === "starting" && await runtime.waitingOnPrompt?.(run, step.id)) { s.promptAt = Date.now(); saveRun(run); }
       const readyFrom = Math.max(s.startedAt ?? Date.now(), s.promptAt ?? 0);
-      if (Date.now() - (s.startedAt ?? Date.now()) > step.timeoutSeconds * 1000) {
-        s.status = "blocked"; s.error = "step timed out; worker retained for inspection"; saveRun(run);
-      } else if (s.status === "starting" && Date.now() - readyFrom > step.readyTimeoutSeconds * 1000) {
+      // An existing session may first finish other work; its own time counts from its acceptance.
+      const from = (step.session ? s.acceptedAt : undefined) ?? s.startedAt ?? Date.now();
+      if (Date.now() - from > step.timeoutSeconds * 1000) {
+        s.status = "blocked"; s.error = step.session ? `${step.session} ${s.acceptedAt ? "did not report" : "did not take the step"} within ${step.timeoutSeconds}s; it was left alone and may still report` : "step timed out; worker retained for inspection"; saveRun(run);
+      } else if (s.status === "starting" && !step.session && Date.now() - readyFrom > step.readyTimeoutSeconds * 1000) {
         const seen = await runtime.diagnose?.(run, step.id);
         s.status = "blocked";
         s.error = `no acceptance within ${step.readyTimeoutSeconds}s; ${seen ? `the worker screen shows: ${seen}` : "cause unknown (no prompt or error recognised on screen)"}; inspect with sflow logs ${run.id} ${step.id}`;
         saveRun(run);
       } else if (!await (runtime.alive?.(run, step.id) ?? runtime.exists(run, step.id)) && !await runtime.exists(run, step.id)) {
-        s.status = "uncertain"; s.uncertainty = "worker"; s.error = "worker exited without an explicit completion report"; saveRun(run);
+        s.status = "uncertain"; s.uncertainty = "worker"; s.error = step.session ? `${step.session} is gone and never reported an end` : "worker exited without an explicit completion report"; saveRun(run);
       }
     }
   }
@@ -247,13 +252,19 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       else { delete s.hostWaitSince; if ("ok" in r) delete s.error; }
       saveRun(run); continue;
     }
+    if (step.session) {
+      // One step at a time for each session; it takes none of the run's slots.
+      if (run.workflow.steps.some(x => x.session === step.session && active.has(run.steps[x.id].status))) continue;
+      const why = runtime.reach ? await runtime.reach(run, step) : "this runtime cannot use existing sessions";
+      if (why) { s.status = "blocked"; s.error = why; saveRun(run); continue; }
+    }
     const group = prefixGroup(step);
     // Let the first matching worker begin its response before a sibling is
     // launched. This only enables compatible caching; it never claims a hit.
     if (group && Object.values(run.steps).some(other => other.prefixGroup === group && other.status === "starting" && Date.now() - (other.startedAt ?? 0) < (run.workflow.prefixWarmupMs ?? 0))) continue;
     // Stop only a whole worker group with no active or possible future round.
     const occupied = await occupancy(run, runtime), previous = previousRound(run, step);
-    if (!previous && occupied + commandsRunning(run) >= run.workflow.concurrency) { stuck(run, s); continue; }
+    if (!previous && !step.session && occupied + commandsRunning(run) >= run.workflow.concurrency) { stuck(run, s); continue; }
     if (previous && run.steps[previous].status !== "done") {
       s.status = "blocked"; s.error = "reuseSession ancestor did not report done; no continuation"; saveRun(run); continue;
     }
@@ -297,7 +308,10 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       if (previous) await runtime.continue!(run, step); else await runtime.create(run, step);
       s.status = "starting"; s.lifecycle = "active";
     }
-    catch (e) { s.status = "uncertain"; s.uncertainty = "launch"; s.error = String(e); }
+    catch (e) {
+      s.error = step.session ? (e as Error).message : String(e);
+      if ((e as { notWoken?: boolean }).notWoken) s.status = "blocked"; else { s.status = "uncertain"; s.uncertainty = "launch"; }
+    }
     saveRun(run);
   }
   // A request that arrived during this look may add steps: the run does not end before it is read.

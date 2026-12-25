@@ -10,7 +10,7 @@ export const INLINE_RESULT_BYTES = 1024;
 export const DEPENDENCY_CONTEXT_BYTES = 4096;
 export const SUMMARY_BYTES = 384;
 export function prefixGroup(step: Step): string | undefined {
-  if (step.policy !== "read-only") return undefined;
+  if (step.policy !== "read-only" || step.session) return undefined;
   return createHash("sha256").update(JSON.stringify([step.agent, step.model ?? "configured-default", step.policy])).digest("hex").slice(0, 12);
 }
 function preview(text: string, limit = SUMMARY_BYTES): string {

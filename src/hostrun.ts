@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import { checked } from "./process";
 import { saveRun } from "./store";
 import { attemptOf } from "./attempts";
+import { AdoptedSessions, ownSession } from "./adopt";
 import { sessionRoot, workspaceRoot } from "./config";
 import { candidates, LocalLink, SshLink, unfit, type Hello, type Link } from "./hosts";
 import { freeze, push, type Frozen } from "./gitsync";
@@ -27,7 +28,7 @@ export class HostRouter implements SessionRuntime {
   // One capture answers both "is it there" and "what does it show" for the driver, the progress
   // lines and the tabs, which would otherwise each start their own tmux (or ssh) every second.
   private looks = new Map<string, { at: number; screen: Promise<string | null> }>();
-  constructor(readonly local: TmuxRuntime, readonly cli: string[]) {}
+  constructor(readonly local: TmuxRuntime, readonly cli: string[], private sessions = new AdoptedSessions(cli)) {}
   get binary() { return this.local.binary; }
 
   link(run: Run, name: string): Link {
@@ -307,10 +308,15 @@ export class HostRouter implements SessionRuntime {
     this.looks.set(key, { at: Date.now(), screen });
     return screen;
   }
+  // The step, when an existing session does it.
+  private adopted(run: Run, id: string): Step | undefined { return run.workflow.steps.find(x => x.id === id && x.session); }
+  reach(run: Run, step: Step) { return this.sessions.reach(run, step); }
   async alive(run: Run, id: string) {
+    if (this.adopted(run, id)) return this.exists(run, id);
     try { return await this.look(run, id) !== null; } catch { return this.exists(run, id); }
   }
   async create(run: Run, step: Step) {
+    if (step.session) return this.sessions.hand(run, step);
     this.looks.clear();
     if (!this.remoteStep(run, step.id)) return this.local.create(run, step);
     const r = await this.link(run, run.steps[step.id].host!).call<{ cwd: string }>("rt", { runId: run.id, stepId: step.id, action: "create" }, 900_000);
@@ -328,6 +334,7 @@ export class HostRouter implements SessionRuntime {
   async exists(run: Run, id: string) {
     const step = run.workflow.steps.find(x => x.id === id)!;
     if (!isNative(step)) return false;
+    if (step.session) return !!run.steps[id].adopted && this.sessions.present(step);
     if (!this.remoteStep(run, id)) return this.local.exists(run, id);
     if (!run.steps[id].remote) return false;
     return (await this.link(run, run.steps[id].host!).call<{ exists: boolean }>("rt", { runId: run.id, stepId: id, action: "exists" })).exists;
@@ -335,7 +342,7 @@ export class HostRouter implements SessionRuntime {
   async stop(run: Run, id: string) {
     this.looks.clear();
     const step = run.workflow.steps.find(x => x.id === id)!;
-    if (isHuman(step)) return;
+    if (isHuman(step) || step.session) return;
     if (step.agent === "command") return this.cancelCommand(run, step, "cancelled");
     if (!this.remoteStep(run, id)) return this.local.stop(run, id);
     const s = run.steps[id];
@@ -348,6 +355,7 @@ export class HostRouter implements SessionRuntime {
     await link.fetch("file", { runId: run.id, path: join(s.remote.dir, id, "terminal.txt") }, local, 60_000).catch(() => {});
   }
   async screen(run: Run, id: string): Promise<string> {
+    const own = this.adopted(run, id); if (own) throw new Error(ownSession(own));
     if (!this.remoteStep(run, id)) return this.local.screen(run, id);
     return (await this.link(run, run.steps[id].host!).call<{ screen: string }>("rt", { runId: run.id, stepId: id, action: "screen" })).screen;
   }
@@ -358,6 +366,7 @@ export class HostRouter implements SessionRuntime {
     } finally { this.looks.clear(); }
   }
   async waitingOnPrompt(run: Run, id: string): Promise<Menu | null> {
+    if (this.adopted(run, id)) return null;
     try { return parseMenu(await this.look(run, id) ?? ""); } catch { return null; }
   }
   async diagnose(run: Run, id: string) {

@@ -22,7 +22,8 @@ export async function workerTask(transport: Transport) {
   const { run, state, step, stepId, token } = context();
   const actor = await transport.whoami(step.agent, { runId: run.id, stepId });
   if (state.actor && actor !== state.actor) throw new Error("worker identity changed");
-  if (step.agent !== "agy" && state.attempts?.some(a => a.actor === actor)) throw new Error("this native session ran an earlier attempt of this step; a retry needs a new one");
+  if (state.adopted && actor !== state.adopted.actor) throw new Error(`this step was given to ${step.session}, not to this session`);
+  if (step.agent !== "agy" && !step.session && state.attempts?.some(a => a.actor === actor)) throw new Error("this native session ran an earlier attempt of this step; a retry needs a new one");
   const rows = await transport.read(run.channel, actor), before = previousRound(run, step);
   if (before) {
     const previous = run.steps[before];
@@ -32,6 +33,8 @@ export async function workerTask(transport: Transport) {
     const e = parseBody(row) as WorkerEvent | null;
     return e?.type === "sflow.worker" && e.runId === run.id && e.stepId !== stepId && !!run.steps[e.stepId] && e.status === "accepted" &&
       sessionLead(run, run.workflow.steps.find(s => s.id === e.stepId)!) !== sessionLead(run, step) &&
+      // An existing session may be given several steps, one after the other.
+      !(step.session && run.workflow.steps.find(s => s.id === e.stepId)!.session === step.session) &&
       e.actor === actor && row.from === actor && validProof(e, run.steps[e.stepId].token);
   });
   if (claimedElsewhere) throw new Error("this native session already accepted another step");

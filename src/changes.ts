@@ -141,7 +141,7 @@ export async function takeChanges(run: Run): Promise<void> {
       // What the run froze at its start stays as it was.
       if (next.hosts || next.steps.some(s => s.agent === "command")) run.hosts = { ...next.hosts, ...run.hosts };
       run.changes = [...(run.changes ?? []), { id, at: Date.now(), ...next.change }];
-      run.version = 8; run.status = "running";
+      run.version = run.version === 9 || next.steps.some(s => s.session) ? 9 : 8; run.status = "running";
       saveRun(run); changed = true;
     }
     rmSync(path(run, id, "taken"), { force: true });

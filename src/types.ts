@@ -5,6 +5,8 @@ export type Policy = "read-only" | "workspace-write";
 // "person" is done by a named person; "approval" waits for the user. Neither has a session (human.ts).
 export type Runner = Agent | "command" | "person" | "approval";
 export const isNative = (step: { agent: Runner }): step is { agent: Agent } => (AGENTS as readonly string[]).includes(step.agent);
+// May change files: a write step, or a session sflow did not open and does not confine.
+export const mayWrite = (step: { policy: Policy; session?: string }) => step.policy === "workspace-write" || step.session !== undefined;
 export const isHuman = (step: { agent: Runner }) => step.agent === "person" || step.agent === "approval";
 export interface Step {
   id: string;
@@ -19,6 +21,8 @@ export interface Step {
   worktree?: boolean;
   inPlace?: boolean;
   reuseSession?: string;
+  // OCS id of a session that already exists and does this step (adopt.ts), instead of a new one.
+  session?: string;
   // Write in an ancestor write step's worktree instead of a new one (a fix after a review).
   workspace?: string;
   // Run only when each named dependency's result has these field values; otherwise "skipped".
@@ -51,6 +55,8 @@ export interface StepState {
   token: string;
   session: string;
   actor?: string;
+  // The existing session this step was handed to; no other one can report for it.
+  adopted?: { actor: string; target: string };
   cwd?: string;
   startedAt?: number;
   result?: Record<string, unknown>;
@@ -138,7 +144,7 @@ export interface RunChange {
   reason?: string;
 }
 export interface Run {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   origin?: RunOrigin;
   id: string;
   channel: string;
@@ -196,6 +202,8 @@ export interface Message {
 export interface SessionRuntime {
   create(run: Run, step: Step): Promise<void>;
   continue?(run: Run, step: Step): Promise<void>;
+  // Why the existing session of a `session` step cannot be given it now; null when it can.
+  reach?(run: Run, step: Step): Promise<string | null>;
   exists(run: Run, stepId: string): Promise<boolean>;
   stop(run: Run, stepId: string): Promise<void>;
   // exists for watching: may reuse a look under a second old. Decisions to create or stop use exists.

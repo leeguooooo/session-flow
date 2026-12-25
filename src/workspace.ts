@@ -9,7 +9,7 @@ interface Entry { hash: string; mode: number; kind: "file" | "symlink" }
 export interface Snapshot { root: string; head: string; index: string; files: Record<string, Entry> }
 export function observedProject(run: Run, step: Step): string | undefined {
   // Command steps and steps on other hosts read a frozen copy; they cannot write this checkout.
-  if (!isNative(step) || step.host) return undefined;
+  if (!isNative(step) || step.host || step.session) return undefined;
   const owner = run.workflow.steps.find(s => s.id === workspaceRoot(run.workflow.steps, step))!;
   if (owner.inPlace) return owner.cwd;
   if (step.policy === "workspace-write") return undefined;

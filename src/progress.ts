@@ -45,6 +45,7 @@ export function describe(workflow: Workflow, options: { summary?: boolean } = {}
         `${s.allowFailure ? ", a failing exit is passed on as its result" : ""}`);
       continue;
     }
+    if (s.session) { lines.push(`  ${s.id}: given to ${s.session}, a session that is already open, in ${s.cwd} with its own permissions${s.dependsOn.length ? `, after ${s.dependsOn.join(", ")}` : ""}`); continue; }
     lines.push(`  ${s.id}: ${s.agent}${s.model ? ` (${s.model})` : ""}${s.host ? ` on host ${s.host.join(" or ")}` : ""}, ${s.inPlace ? "WRITES DIRECTLY IN CHECKOUT" : s.workspace ? `writes in ${s.workspace}'s workspace of` : s.policy === "workspace-write" ? "writes in a new git worktree of" : "read-only on"} ${s.cwd}` +
       `${s.reuseSession ? `, continues session from ${s.reuseSession}` : ""}${s.dependsOn.length ? `, after ${s.dependsOn.join(", ")}` : ""}` +
       `${s.when ? `, only if ${Object.entries(s.when).map(([d, f]) => `${d} ${Object.entries(f).map(([k, v]) => `${k}=${v}`).join(" ")}`).join(" and ")}` : ""}` +

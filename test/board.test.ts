@@ -32,7 +32,7 @@ test("each step says who works, who waits for whom and what is stuck, in words w
   expect(by.test).toMatchObject({ state: "stuck", next: `sflow retry ${s} test` });
   expect(by.join).toMatchObject({ state: "waiting", waitingFor: { kind: "steps", steps: ["review-1", "test"] } }); expect(by.docs.waitingFor).toEqual({ kind: "slot" });
   expect(renderBoard(board, "zh", NOW)).toEqual(["1 个流程：等你 1 步，卡住 1 步，在做 1 步，在等 2 步", "", `demo (${s}) · 共 6 步，做完 1 步`,
-    "  等你：审查 1，codex 停下来问你：Do you trust this folder?。在它的标签页里选，或告诉主会话选哪个", "  卡住：测试，失败（5 分钟前）：two checks fail", "  在做：实现，codex 跑了 1 小时 5 分钟",
+    "  等你：审查 1，codex 停下来问你：Do you trust this folder?在它的标签页里选，或告诉主会话选哪个", "  卡住：测试，失败（5 分钟前）：two checks fail", "  在做：实现，codex 跑了 1 小时 5 分钟",
     "  在等：汇总，审查 1、测试做完才能开始", "  在等：文档，排队，等前面的步骤让出位置", "  做完：计划"]);
   const en = renderBoard(board, "en", NOW).join("\n"); expect(en).toContain("stuck: test, failed (5 min ago): two checks fail"); expect(en).toContain("waiting: join, starts after review-1, test");
   for (const text of [en, renderBoard(board, "zh", NOW).join("\n")]) { expect(text).not.toContain("sflow "); expect(text).not.toContain("\x1b"); }

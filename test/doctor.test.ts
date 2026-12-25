@@ -1,19 +1,29 @@
 import { test, expect, afterAll } from "bun:test";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, mkdirSync, existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { doctor, renderChecks } from "../src/doctor";
 
 const dir = mkdtempSync(join(tmpdir(), "sf-doctor-")), oldPath = process.env.PATH;
 afterAll(() => { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); });
-function fake(name: string, body: string) { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\n${body}\n`); chmodSync(p, 0o700); return p; }
+function script(name: string, body: string) { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\n${body}\n`); chmodSync(p, 0o700); return p; }
+// macOS checks every new executable file the first time it runs, which takes seconds on a busy
+// machine. All fakes are therefore links to one file, which looks at the name it was called by.
+const clis = script("fake-clis", `case "\${0##*/} $1" in
+  "tmux "*) echo tmux 3.5;;
+  "ocs-old "*) echo ocs 0.7.9;;
+  "ocs "*) echo ocs 0.8.3;;
+  "claude --version") echo "2.1 (Claude Code)";;
+  "claude auth") echo '{"loggedIn": false}';;
+  "codex --version") echo codex-cli 1.0;;
+  "codex login") echo "Logged in using ChatGPT" >&2;;
+  "pi "*) echo 1.1.0;;
+  *) exit 1;;
+esac`);
+for (const name of ["tmux", "ocs-old", "ocs", "claude", "codex", "pi"]) symlinkSync(clis, join(dir, name));
+const tmux = join(dir, "tmux"), oldOcs = join(dir, "ocs-old"), ocs = join(dir, "ocs");
 
 test("doctor reports versions, sign-in and the Pi extension without reading credentials", async () => {
-  const tmux = fake("tmux", "echo tmux 3.5");
-  const oldOcs = fake("ocs-old", "echo ocs 0.7.9"), ocs = fake("ocs", "echo ocs 0.8.3");
-  fake("claude", `case "$1" in --version) echo "2.1 (Claude Code)";; auth) echo '{"loggedIn": false}';; esac`);
-  fake("codex", `case "$1" in --version) echo codex-cli 1.0;; login) echo "Logged in using ChatGPT" >&2;; esac`);
-  fake("pi", "echo 1.1.0");
   process.env.PATH = `${dir}:/usr/bin:/bin`;
   const home = join(dir, "home"); mkdirSync(home);
 
@@ -34,12 +44,11 @@ test("doctor reports versions, sign-in and the Pi extension without reading cred
   expect(unused.find(c => c.name === "agy")!.level).toBe("skip"); // not needed when no workflow names it
   expect(unused.find(c => c.name === "claude login")!.level).toBe("warn");
   expect(unused.find(c => c.name === "pi ocs extension")!.level).toBe("ok");
-});
+}, 15_000); // that one first check alone took up to 4 s
 
 test("command is an executor, never a CLI to version or authenticate", async () => {
-  const tmux = fake("tmux", "echo tmux 3.5"), ocs = fake("ocs", "echo ocs 0.8.3");
   const marker = join(dir, "executed-command");
-  fake("command", `touch '${marker}'; exit 1`);
+  script("command", `touch '${marker}'; exit 1`);
   process.env.PATH = `${dir}:/usr/bin:/bin`;
   const checks = await doctor({ tmux, ocs, agents: ["command"], env: {}, home: dir });
   expect(checks.map(c => c.name)).toEqual(["tmux", "ocs"]);

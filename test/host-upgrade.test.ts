@@ -107,4 +107,6 @@ exec sh -c "$*"
     expect(readFileSync(join(root, "urls"), "utf8")).toContain("/releases/download/v0.8.0/");
     expect(readFileSync(join(root, "urls"), "utf8")).not.toContain("latest");
   } finally { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); rmSync(root, { recursive: true, force: true }); }
-});
+  // It runs five new executables (fake ssh and curl, the old, unpacked and installed sflow). macOS
+  // checks each the first time, up to 4 s apiece on a busy machine; that is what is tested here.
+}, 30_000);

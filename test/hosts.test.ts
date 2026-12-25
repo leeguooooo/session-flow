@@ -18,6 +18,8 @@ import type { Message, Run, Transport, HostConfig } from "../src/types";
 
 // A loopback "remote": ssh is a shim that runs the command locally with the host's own
 // HOME and SFLOW_HOME, so every remote operation and git push really crosses a process boundary.
+// Each test writes its own shims, and macOS checks every new executable the first time it runs
+// (seconds on a busy machine): a test that starts one needs a timeout of its own.
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const dirs: string[] = [];
 const saved = { ...process.env };
@@ -935,7 +937,7 @@ test("doctor checks a remote command on its host without executing it or asking 
   expect(checks.some(c => /login|codex|^command$/.test(c.name))).toBe(false);
   expect(existsSync(join(base, "should-not-exist"))).toBe(false);
   expect(existsSync(join(base, "host-mini", "state", "jobs"))).toBe(false);
-});
+}, 60_000);
 
 test("input none cancellation closes its process group, cleans work and retains a no-restart tombstone", async () => {
   const run = setup([{ id: "a", agent: "command", input: "none", host: "mini", command: ["sh", "-c", 'echo x >> "$HOME/count"; sleep 30'] }], { mini: host("mini") });
@@ -994,7 +996,7 @@ test("a record-5 workflow sends only a record-4 native-agent mirror to a legacy 
   };
   expect(await rt.placeAgent(run, run.workflow.steps[1])).toEqual({ ok: true });
   expect(mirrorVersion).toBe(4);
-});
+}, 60_000);
 
 test("doctor defers command lookup on an older protocol-3 host instead of rejecting its executable", async () => {
   const { doctor } = await import("../src/doctor"), { saveHosts } = await import("../src/hosts");
@@ -1013,7 +1015,7 @@ test("doctor defers command lookup on an older protocol-3 host instead of reject
     expect(checks.find(c => c.name === "probe command")).toMatchObject({ level: "skip", detail: expect.stringContaining("sflow hosts upgrade mini") });
     expect(lookups).toBe(0);
   } finally { SshLink.prototype.call = original; }
-});
+}, 60_000);
 
 test("successful command adoption clears stale placement diagnostics", async () => {
   const run = setup([{ id: "build", agent: "command", host: "mini", command: ["true"] }], { mini: host("mini") });

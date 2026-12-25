@@ -4,7 +4,7 @@ import { isTask, parseBody } from "./engine";
 import { previousRound, sessionLead } from "./attempts";
 import { eventProof, validProof } from "./protocol";
 import { nudge } from "./pace";
-import type { Transport, WorkerEvent } from "./types";
+import { isNative, type Transport, type WorkerEvent } from "./types";
 import { resolveResult, storeResult } from "./results";
 
 function context() {
@@ -14,7 +14,7 @@ function context() {
   if (!state || token.length !== state.token.length || !timingSafeEqual(Buffer.from(token), Buffer.from(state.token))) throw new Error("invalid worker capability");
   if (["pending", "dispatching", "cancelled"].includes(state.status)) throw new Error("step is not eligible to execute");
   const found = run.workflow.steps.find(s => s.id === stepId)!;
-  if (found.agent === "command") throw new Error("command steps have no worker");
+  if (!isNative(found)) throw new Error("command, person and approval steps have no worker");
   const step = { ...found, agent: found.agent };
   return { run, state, step, stepId, token };
 }

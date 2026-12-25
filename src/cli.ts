@@ -13,6 +13,8 @@ import { checked } from "./process";
 import { attemptOf } from "./attempts";
 import { describeRetry, finishRetries, retryStep } from "./retry";
 import { boardRun, openBoard, renderBoard, type Board } from "./board";
+import { decide, inAgent } from "./human";
+import { isHuman } from "./types";
 import { runMetrics } from "./metrics";
 import { resolveResult } from "./results";
 import { preflight, requiredTools } from "./preflight";
@@ -74,7 +76,7 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
 function noteSkippedPermissions(workflow: ReturnType<typeof parseWorkflow>, mode: string) {
   if (claudeSkipsPermissions() && mode === "text" && workflow.steps.some(s => s.agent === "claude" && !s.host)) console.error(SKIP_PERMISSIONS_NOTICE);
 }
-const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "stop"]);
+const RUN_COMMANDS = new Set(["status", "stats", "result", "attach", "view", "logs", "answer", "review", "resume", "retry", "mark", "stop"]);
 async function main() {
   const [cmd, arg, ...rest] = args;
   maybeNotice(pkg.version, cmd, cli);
@@ -103,6 +105,9 @@ sflow resume <run-id> [--progress …]  reconcile and continue; never recreate u
 sflow retry <run-id> <step-id> [--note "…"] [--from start|last]
                                      run one failed step again and continue; finished steps, the old
                                      attempt and its edits are kept. Refusals say what to check first
+sflow mark <run-id> <step-id> done|failed --summary "…" [--source "…"]
+                                     record what the person of a "person" step did; an agent
+                                     recording it for them must say where they said so
 sflow review <run-id> [--json]        what each step reported, what sflow saw, what is left to do
 sflow board [run-id | --cwd dir] [--json]  open runs at a glance: who works, who waits for whom,
                                      what is stuck; --json adds the next command for each
@@ -284,6 +289,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   }
   if (cmd === "attach" || cmd === "logs") {
     if (rest.length !== 1 || !run.steps[rest[0]]) throw new Error("valid step id required");
+    if (isHuman(run.workflow.steps.find(x => x.id === rest[0])!)) throw new Error(`${rest[0]} is not done by an agent, so it has no session; see sflow review ${run.id}`);
     if (cmd === "logs") {
       const step = run.workflow.steps.find(x => x.id === rest[0])!;
       if (step.agent === "command") {
@@ -329,6 +335,17 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     const review = await reviewRun(run, runtime);
     if (json) print(review); else console.log(renderReview(review).join("\n"));
     return;
+  }
+  if (cmd === "mark") {
+    if (process.env.SFLOW_TOKEN && process.env.SFLOW_STEP_ID) throw new Error("a worker cannot record a person's step; report your own step and let the main agent do it");
+    const summary = takeFlag(rest, "--summary"), source = takeFlag(rest, "--source"), [id, status] = rest, step = run.workflow.steps.find(s => s.id === id);
+    if (rest.length !== 2 || !step || !["done", "failed"].includes(status) || !summary?.trim()) throw new Error('mark <run-id> <step-id> done|failed --summary "what they did or said" [--source "where they said so"]');
+    if (step.agent === "approval") throw new Error(`${id} needs the user's own approval, in the step's tab or in their terminal: sflow view ${run.id} ${id}. It cannot be recorded for them`);
+    if ([summary, source].some(t => t !== undefined && Buffer.byteLength(t) > 4096)) throw new Error("--summary and --source take at most 4 KiB");
+    const via = inAgent() || !process.stdin.isTTY ? "session" : "terminal";
+    if (via === "session" && !source?.trim()) throw new Error(`say where ${step.owner} said so: --source "…"`);
+    decide(run, step, { status: status as "done" | "failed", summary, via, ...(source ? { source } : {}) });
+    print({ step: id, recorded: status, owner: step.owner, by: via === "session" ? "main session" : "a terminal", ...(driverLive(run.dir) ? {} : { next: `nothing drives this run now; continue it with: sflow resume ${run.id}` }) }); return;
   }
   if (cmd === "retry") {
     // A worker must not decide that its own step, or another, runs again.

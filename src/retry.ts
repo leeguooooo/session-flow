@@ -13,7 +13,9 @@ import { DEPENDENCY_BLOCKED, SLOTS_BLOCKED } from "./engine";
 import { freeze, privateEnv } from "./gitsync";
 import { checked, command } from "./process";
 import { saveRun } from "./store";
+import { reopenApprovals } from "./human";
 import { observedProject } from "./workspace";
+import { isNative } from "./types";
 import type { AttemptRecord, Run, SessionRuntime, Source, Step, StepState } from "./types";
 
 export const MAX_ATTEMPTS = 3;
@@ -48,15 +50,15 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   const s = run.steps[step.id], id = step.id, short = run.id.slice(0, 8), again = `sflow retry ${short} ${id}`;
   if (run.version === 1) throw new Error("this run was recorded by sflow 0.1 and cannot be continued step by step; start a new run");
   if (run.status === "cancelled" || existsSync(join(run.dir, "cancel.request"))) throw new Error("this run was stopped; start a new run");
-  if (["pending", "dispatching", "launching", "starting", "running"].includes(s.status)) throw new Error(`${id} is ${s.status}, not finished; continue with: sflow resume ${short}`);
+  if (["pending", "waiting", "dispatching", "launching", "starting", "running"].includes(s.status)) throw new Error(`${id} is ${s.status}, not finished; continue with: sflow resume ${short}`);
   if (!["failed", "blocked", "uncertain"].includes(s.status)) throw new Error(`${id} is ${s.status}; only a failed or blocked step can be retried`);
   if (s.status === "blocked" && s.error === DEPENDENCY_BLOCKED) {
     const open = step.dependsOn.filter(d => !["done", "skipped"].includes(run.steps[d].status));
     throw new Error(`${id} never ran: it waits for ${open.map(d => `${d} (${run.steps[d].status})`).join(", ")}. Retry that step; ${id} then continues by itself`);
   }
-  if (step.host && step.agent !== "command") throw new Error(`${id} is an agent step on another machine; retrying those is not supported yet. Start a new run`);
-  const look = `look at the original first: sflow review ${short}, sflow logs ${short} ${id}${step.agent === "command" ? "" : `, sflow attach ${short} ${id}`}`;
-  if (step.agent === "command") {
+  if (step.host && isNative(step)) throw new Error(`${id} is an agent step on another machine; retrying those is not supported yet. Start a new run`);
+  const look = `look at the original first: sflow review ${short}, sflow logs ${short} ${id}${!isNative(step) ? "" : `, sflow attach ${short} ${id}`}`;
+  if (!isNative(step)) {
     if (s.status === "uncertain" || (s.job && ["starting", "running", "exited"].includes(s.job.phase)))
       throw new Error(`whether ${id}'s command still runs on ${s.host ?? "its host"} is unknown (${s.error ?? s.status}); it cannot be retried. Check that machine, then start a new run`);
   } else {
@@ -86,7 +88,7 @@ async function admit(run: Run, step: Step, o: RetryOptions, runtime: SessionRunt
   } else if (step.policy === "workspace-write") plan = await worktreeSource(run, step, o.from ?? "start", again);
   else if (o.from) throw new Error(`--from is only for steps that write; ${id} does not`);
 
-  if (step.agent !== "command" && !await sessionGone(run, id, runtime, processes)) {
+  if (isNative(step) && !await sessionGone(run, id, runtime, processes)) {
     await runtime.stop(run, id);
     if (!await sessionGone(run, id, runtime, processes)) throw new Error(`${id}'s session could not be ended; not retrying`);
     // Taken after the worker is gone, so its last edits are in the copy.
@@ -113,18 +115,19 @@ async function worktreeSource(run: Run, step: Step, from: "start" | "last", agai
   return { from, hadWorktree, source };
 }
 
-export interface RetryReport { step: string; attempt: number; from?: "start" | "last"; kept: AttemptRecord; warnings: string[] }
+export interface RetryReport { step: string; attempt: number; from?: "start" | "last"; kept: AttemptRecord; warnings: string[]; asksAgain: string[] }
 // The caller holds the run's driver lock and has loaded the record under it.
 export async function retryStep(run: Run, id: string, o: RetryOptions, runtime: SessionRuntime, processes?: () => Promise<string>): Promise<RetryReport> {
   const finished = await finishRetries(run);
   const resumed = finished.find(r => r.step === id);
   if (resumed) return resumed; // this very retry was interrupted; its first options stand
-  const step = stepOf(run, id), s = run.steps[id], unknown = s.status === "uncertain" || (!s.result && s.startedAt !== undefined && step.agent !== "command");
+  const step = stepOf(run, id), s = run.steps[id], unknown = s.status === "uncertain" || (!s.result && s.startedAt !== undefined && isNative(step));
   const plan = await admit(run, step, o, runtime, processes);
   // Durable before the first file moves. Version 6 makes an older sflow refuse the record instead of
   // reading a retried step as a first attempt.
   s.retry = { attempt: attemptOf(s), ...plan, ...(o.note ? { note: o.note } : {}), ...(o.inspected ? { inspected: o.inspected } : {}) };
-  run.version = 6; saveRun(run);
+  if (run.version < 6) run.version = 6;
+  saveRun(run);
   const report = await finishRetry(run, step);
   if (unknown) report.warnings.push(MAY_REPEAT);
   return report;
@@ -158,23 +161,26 @@ async function finishRetry(run: Run, step: Step): Promise<RetryReport> {
     ...(intent.source && existsSync(oldWt) ? { worktree: oldWt, branch: oldBranch } : {}),
     ...(s.baseline ? { baseline: join(kept, "before") } : {}), ...(s.observedEnd ? { observedEnd: join(kept, "after") } : {}),
     ...(s.retried ?? {}), ...(intent.inspected ? { inspected: intent.inspected } : {}) };
-  const next = n + 1, session = `sf-${id}_${next}`, members = step.agent === "command" ? [] : sessionMembers(run, step);
+  const next = n + 1, session = `sf-${id}_${next}`, members = !isNative(step) ? [] : sessionMembers(run, step);
   // Rounds after this one continue the new session; rounds before it are over, and so is theirs.
   const later = members.filter(m => m.id !== id && dependsOn(run, m, id));
   for (const m of members) if (!later.includes(m)) run.steps[m.id].lifecycle = "closed";
   for (const m of later) Object.assign(run.steps[m.id], { session, lead: id });
   run.steps[id] = { status: "pending", token: randomBytes(24).toString("hex"), session, attempt: next, attempts: [...(s.attempts ?? []), record],
-    ...(step.agent === "command" ? {} : { lead: id }),
+    ...(!isNative(step) ? {} : { lead: id }),
     ...(s.start ? { start: s.start } : intent.from === "start" && intent.source ? { start: intent.source } : {}),
     ...(!s.start && intent.from === "last" ? { startError: s.startError ?? "the step began under an older sflow" } : {}),
     ...(intent.source ? { prepared: true } : {}), ...(intent.from === "last" && !intent.source ? { acceptCheckout: true } : {}),
     ...(intent.from || intent.note ? { retried: { ...(intent.from ? { from: intent.from } : {}), ...(intent.note ? { note: intent.note } : {}) } } : {}) };
+  // In the same write, so the new attempt can never start on the approval the old one used up.
+  if (s.again) run.steps[id].again = s.again;
+  const asksAgain = reopenApprovals(run, step, s, intent.note);
   for (const other of run.workflow.steps) {
     const o = run.steps[other.id];
     if (o.status === "blocked" && o.startedAt === undefined && (o.error === SLOTS_BLOCKED || (o.error === DEPENDENCY_BLOCKED && dependsOn(run, other, id)))) { o.status = "pending"; delete o.error; }
   }
   run.status = "running"; saveRun(run);
-  return { step: id, attempt: next, from: intent.from, kept: record, warnings: [] };
+  return { step: id, attempt: next, from: intent.from, kept: record, warnings: [], asksAgain };
 }
 // The new worktree, at the path the old one had: earlier results and later prompts name that path.
 async function layOut(run: Run, step: Step, wt: string, branch: string, source: Source) {
@@ -208,5 +214,6 @@ export function describeRetry(run: Run, r: RetryReport): string[] {
   return [`${r.step}: attempt ${r.attempt} starts; finished steps are kept`,
     `  attempt ${r.kept.attempt} (${r.kept.status}) is kept in ${r.kept.dir}${r.kept.branch ? `, branch ${r.kept.branch}` : ""}`,
     ...(r.from === "start" ? ["  it works in a new copy of the files as they were before the step first began"] : r.from === "last" ? [r.kept.worktree ? "  it works in a new copy that includes the previous attempt's edits" : "  it continues in your checkout as it is now"] : []),
+    ...r.asksAgain.map(a => `  ${a}: the user is asked again first; an approval covers one execution, and ${r.step} had already started`),
     ...r.warnings.map(w => `  warning: ${w}`)];
 }

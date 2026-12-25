@@ -211,6 +211,7 @@ export function createTemplate(name: string, from: string, cwd: string, scope: "
         roles, steps: wf.steps.map(s => {
           const { agent, model, ...step } = s, rel = relative(root, realpathSync(s.cwd)) || ".";
           if (agent === "command") return { ...step, cwd: rel };
+          if (agent === "person" || agent === "approval") throw new Error(`${s.id}: a template cannot contain ${agent} steps; add them to the workflow file that needs them`);
           roles[s.id] = { agent, ...(model ? { model } : {}) }; return { ...step, cwd: rel, role: s.id };
         }) };
     }

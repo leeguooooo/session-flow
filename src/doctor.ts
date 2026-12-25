@@ -29,7 +29,7 @@ const LOGIN: Record<string, { argv: string[]; ok: (out: string) => boolean; fix:
 export async function doctor(opts: { tmux: string; ocs: string; agents?: string[]; workflow?: Workflow; env?: NodeJS.ProcessEnv; home?: string }): Promise<Check[]> {
   const env = opts.env ?? process.env, home = opts.home ?? homedir();
   const selected = opts.workflow ? opts.workflow.steps.filter(s => !s.host).map(s => s.agent) : opts.agents;
-  const required = new Set(selected?.filter(a => a !== "command") ?? []);
+  const required = new Set(selected?.filter(a => (AGENTS as readonly string[]).includes(a)) ?? []);
   const checks: Check[] = [];
   const tmux = await run([opts.tmux, "-V"]);
   checks.push(tmux.code ? { name: "tmux", level: "fail", detail: `not usable (${opts.tmux})`, fix: "brew install tmux  (or: sudo apt install tmux; or set SFLOW_TMUX_BIN)" }

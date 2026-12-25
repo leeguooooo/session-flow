@@ -13,7 +13,7 @@ import { field, parseBody } from "./engine";
 import { safeRelative } from "./remote";
 import type { Menu } from "./prompt";
 import { diagnoseScreen, parseMenu } from "./prompt";
-import type { Message, Run, SessionRuntime, Step, TaskEvent, WorkerEvent } from "./types";
+import { isHuman, isNative, type Message, type Run, type SessionRuntime, type Step, type TaskEvent, type WorkerEvent } from "./types";
 import type { TmuxRuntime } from "./runtime";
 
 const POLL_MS = Number(process.env.SFLOW_POLL_MS ?? 3000);
@@ -89,7 +89,7 @@ export class HostRouter implements SessionRuntime {
   }
   remoteStep(run: Run, id: string): boolean {
     const s = run.steps[id], step = run.workflow.steps.find(x => x.id === id)!;
-    return step.agent !== "command" && !!s.host && s.host !== "local";
+    return isNative(step) && !!s.host && s.host !== "local";
   }
 
   // ---- agent steps on a host ----
@@ -327,7 +327,7 @@ export class HostRouter implements SessionRuntime {
   }
   async exists(run: Run, id: string) {
     const step = run.workflow.steps.find(x => x.id === id)!;
-    if (step.agent === "command") return false;
+    if (!isNative(step)) return false;
     if (!this.remoteStep(run, id)) return this.local.exists(run, id);
     if (!run.steps[id].remote) return false;
     return (await this.link(run, run.steps[id].host!).call<{ exists: boolean }>("rt", { runId: run.id, stepId: id, action: "exists" })).exists;
@@ -335,6 +335,7 @@ export class HostRouter implements SessionRuntime {
   async stop(run: Run, id: string) {
     this.looks.clear();
     const step = run.workflow.steps.find(x => x.id === id)!;
+    if (isHuman(step)) return;
     if (step.agent === "command") return this.cancelCommand(run, step, "cancelled");
     if (!this.remoteStep(run, id)) return this.local.stop(run, id);
     const s = run.steps[id];

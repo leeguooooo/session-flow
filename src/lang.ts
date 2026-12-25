@@ -15,7 +15,7 @@ function macLanguage(): string {
 }
 
 const NAMES: Record<string, string> = { plan: "计划", implement: "实现", review: "审查", fix: "修复", test: "测试", join: "汇总", look: "调查",
-  investigate: "调查", research: "调研", design: "设计", verify: "验证", check: "检查", build: "构建", docs: "文档", lead: "统筹", summary: "总结", summarize: "总结" };
+  investigate: "调查", research: "调研", design: "设计", verify: "验证", check: "检查", build: "构建", docs: "文档", lead: "统筹", summary: "总结", approve: "审批", approval: "审批", deploy: "部署", release: "发布", summarize: "总结" };
 // The name a step's tab carries: its id, or for the usual ids a Chinese name (review-1 → 审查 1).
 export function stepLabel(id: string, lang: Lang): string {
   if (lang === "en") return id;

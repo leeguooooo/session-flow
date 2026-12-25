@@ -2,7 +2,9 @@ import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { menuKeys, parseMenu, type Menu } from "./prompt";
 import type { Pace } from "./pace";
-import type { Run, Workflow } from "./types";
+import { approvalLines, decideApproval, inAgent, loadContent, newCode, parseAnswer, personLines } from "./human";
+import { detectLang } from "./lang";
+import { isNative, type Run, type Step, type Workflow } from "./types";
 import type { Menu as _Menu } from "./prompt";
 type PromptRuntime = { waitingOnPrompt(run: Run, id: string): Promise<_Menu | null>; screen(run: Run, id: string): Promise<string>; keys(run: Run, id: string, keys: string[]): Promise<void> };
 
@@ -28,6 +30,11 @@ export function commandPreview(argv: readonly string[]): string {
 export function describe(workflow: Workflow, options: { summary?: boolean } = {}): string[] {
   const lines = [`workflow ${workflow.name}: ${workflow.steps.length} step(s), up to ${workflow.concurrency} at a time`];
   for (const s of workflow.steps) {
+    if (s.agent === "person" || s.agent === "approval") {
+      lines.push(`  ${s.id}: ${s.agent === "person" ? `done by ${s.owner}, a person` : "waits for the user's approval"}${s.dependsOn.length ? `, after ${s.dependsOn.join(", ")}` : ""}` +
+        `${s.when ? `, only if ${Object.entries(s.when).map(([d, f]) => `${d} ${Object.entries(f).map(([k, v]) => `${k}=${v}`).join(" ")}`).join(" and ")}` : ""}`);
+      continue;
+    }
     if (s.agent === "command") {
       const input = s.input === "none" ? `in a new empty private directory (no files copied; not a sandbox), workflow context ${s.cwd}`
         : `reading a frozen copy of ${s.workspace ? `${s.workspace}'s worktree` : s.cwd}`;
@@ -55,6 +62,9 @@ export class Progress {
   private prompts = new Map<string, Menu>();
   // The TUI redraws a moment after a key; until then the answered menu is still on screen.
   private answered = new Map<string, { id: string; at: number }>();
+  // What waits for a person, each announced once; a resumed run announces it again.
+  private waiting = new Map<string, string>();
+  private approvals = new Map<string, { code: string; sha256: string }>();
   private changedAt = Date.now();
   private timer?: ReturnType<typeof setInterval>;
   private busy = false;
@@ -63,7 +73,7 @@ export class Progress {
   constructor(private run: Run, private runtime: PromptRuntime, private mode: ProgressMode,
     private write: (line: string) => void = line => process.stderr.write(line + "\n"), private interactive = Boolean(process.stdin.isTTY), private pace?: Pace) {
     // A resumed run starts from its recorded state; only later changes are reported.
-    for (const [id, s] of Object.entries(run.steps)) this.status.set(id, s.status);
+    for (const [id, s] of Object.entries(run.steps)) if (s.status !== "waiting") this.status.set(id, s.status);
   }
 
   start(intervalMs = 1000) {
@@ -102,6 +112,8 @@ export class Progress {
     try {
       for (const step of this.run.workflow.steps) {
         const s = this.run.steps[step.id], before = this.status.get(step.id);
+        if (s.status === "waiting") { this.status.set(step.id, s.status); this.showWaiting(step); continue; }
+        this.waiting.delete(step.id); this.approvals.delete(step.id);
         if (s.status !== before) {
           this.status.set(step.id, s.status); this.changedAt = Date.now();
           this.prompts.delete(step.id);
@@ -118,7 +130,7 @@ export class Progress {
             `${step.id} (${step.agent}): ${s.error ?? "waiting for a host"} (up to ${step.timeoutSeconds}s)`);
         }
         // Trust/login prompts come before acceptance, tool approvals after it.
-        if (["starting", "running"].includes(s.status) && this.mode !== "none" && step.agent !== "command") {
+        if (["starting", "running"].includes(s.status) && this.mode !== "none" && isNative(step)) {
           const menu = await this.runtime.waitingOnPrompt(this.run, step.id);
           const recent = this.answered.get(step.id);
           if (menu && recent?.id === menu.id && Date.now() - recent.at < 5000) continue;
@@ -139,6 +151,36 @@ export class Progress {
     } finally { this.busy = false; }
   }
 
+  private showWaiting(step: Step) {
+    const s = this.run.steps[step.id], key = s.approval?.sha256 ?? String(s.startedAt), short = this.run.id.slice(0, 8);
+    if (this.waiting.get(step.id) === key) return;
+    const approval = step.agent === "approval", view = `sflow view ${short} ${step.id}`, mark = `sflow mark ${short} ${step.id} done --summary "…"`;
+    let content: ReturnType<typeof loadContent> | undefined;
+    if (approval) try { content = loadContent(this.run, step.id); } catch { return; } // being written; next look
+    this.waiting.set(step.id, key); this.changedAt = Date.now();
+    this.emit({ type: "waiting", step: step.id, agent: step.agent, for: approval ? "user" : "person", ...(step.owner ? { owner: step.owner } : {}), request: step.prompt.slice(0, 1000), ...(s.error ? { detail: s.error } : {}), ...(s.again ? { again: s.again } : {}),
+      next: approval ? `ask the user to approve in the step's tab, or in their own terminal: ${view}` : `${mark} --source "where they said so"` },
+      approval ? `${step.id} is waiting for your approval` : `${step.id} is waiting for ${step.owner}`);
+    if (this.mode !== "text") return;
+    if (!approval) { for (const line of personLines(this.run, step, detectLang())) this.write(line); this.write(`  When it is done: ${mark}`); return; }
+    if (!this.interactive || inAgent()) { this.write(`  Approve in its tab, or in a terminal: ${view}`); return; }
+    const code = newCode(); this.approvals.set(step.id, { code, sha256: key });
+    for (const line of approvalLines(this.run, content!, code, detectLang(), s.error)) this.write(line);
+  }
+  // True when the line was about an approval shown here.
+  private decide(line: string): boolean {
+    if (!this.approvals.size) return false;
+    const named = /^([a-z][a-z0-9-]*)\s+(.+)$/s.exec(line), pointed = named && this.approvals.has(named[1]);
+    const text = pointed ? named[2] : line, targets = pointed ? [named[1]] : [...this.approvals.keys()];
+    const byCode = targets.find(id => parseAnswer(text, this.approvals.get(id)!.code)?.status === "done"), id = byCode ?? targets[0];
+    const answer = parseAnswer(text, this.approvals.get(id)!.code);
+    if (!answer) { if (!/^\d{4}$/.test(text)) return false; this.write("  that is not the number shown; nothing was decided"); return true; }
+    if (answer.status === "failed" && targets.length > 1) { this.write(`  several approvals are waiting (${targets.join(", ")}); type "<step> n"`); return true; }
+    try { decideApproval(this.run, this.run.workflow.steps.find(s => s.id === id)!, this.approvals.get(id)!.sha256, answer); this.pace?.changed(); }
+    catch (e) { this.write(`  ${(e as Error).message}`); }
+    return true;
+  }
+
   private showPrompt(stepId: string, agent: string, menu: Menu) {
     this.emit({ type: "prompt", step: stepId, agent, prompt: menu }, `${stepId} (${agent}) is waiting for your answer:`);
     if (this.mode !== "text") return;
@@ -152,7 +194,7 @@ export class Progress {
 
   // Typed input answers only a prompt that is still on screen exactly as it was shown.
   async answer(line: string) {
-    if (!line) return;
+    if (!line || this.decide(line)) return;
     const m = /^(?:([a-z][a-z0-9-]*)\s+)?(\d+)$/.exec(line);
     if (!m) { this.write(`  type a number (or "<step> <n>" when several steps are waiting)`); return; }
     const pending = [...this.prompts.keys()];

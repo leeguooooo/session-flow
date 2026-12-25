@@ -17,7 +17,7 @@ assignment instead of this skill. Never start a new run from inside a worker.
 ## Setup
 
 ```sh
-sflow version || use install sflow@0.10.0
+sflow version || use install sflow@0.11.0
 ```
 
 Without the use manager, download a matching archive from [GitHub Releases](https://github.com/leeguooooo/session-flow/releases), verify the SHA-256 sidecar, and put the binary on PATH.
@@ -96,6 +96,7 @@ Otherwise write the JSON from the user's description:
 - `"when": {"<dep>": {"details.verdict": "needs-fix"}}` runs a step only on those result values, else it is `skipped`; a missing field blocks it. `"expect": {"details.verdict": "pass"}` blocks a `done` report without those values. Tell the worker the exact field, e.g. `report done '<summary>' --detail verdict=pass`.
 - `timeoutSeconds` (default 1800) and `readyTimeoutSeconds` (default 90) per step.
 - A team instead of a workflow: when the user wants role sessions to talk to rather than fixed steps, use `sflow team spawn <role> --agent claude|codex|pi [--instructions "…"] [--write] [--team t]` (it prints the member's OCS id once ready), `sflow team send <role> "<task>"` to hand out work (the member replies to your OCS id; this is the only way to reach a Codex member, `ocs dm` reaches Claude and Pi members too), `sflow team ls`, `sflow team logs|attach <role>`, `sflow team stop <role>|--all`. Teams have no completion guarantee: verify results yourself. Never answer a member's trust or login question for the user, and never respawn an `uncertain` member without the user.
+- `"agent": "person"` with `"owner": "<name>"` is a step someone does outside sflow; `"agent": "approval"` waits for the user's yes. Both take only `prompt`, `cwd`, `dependsOn` and `when`. Write the prompt for the person who reads it: what exactly, on what, and what follows. Add an approval only for something that cannot be undone, or when the user asked for one; never for work that can be fully reverted. Each one interrupts them.
 - `"host": "<name>"` (or a list, or `"any"`) runs the step on another machine from `sflow hosts list`; it never falls back to this one. Its `cwd` is a local path inside a Git checkout with a commit (the host gets a snapshot of it); a plain directory is rejected unless a command explicitly uses `input: "none"`. A host step runs in a terminal over SSH and cannot use that host's desktop either. `"agent": "command"` with `"command": ["bun", "test"]` (optional `"workspace": "<write step>"`, `"artifacts": [paths]`) runs a build or test and records exit code, log and artifacts; use it for heavy builds/tests on other machines. Never give a host to GUI, screenshot, signing or browser-profile work. For implement → test → review rounds, prefer `sflow init implement-review-fix --write --test "<test command>" --host implement=<h> --host review=<h> --host test=<h>` over a hand-written workflow; `"allowFailure": true` on a command step passes a failing exit on to the next step instead of stopping. Reviews report `needs-fix` only for blocking problems and list the rest as `minor:` checks. Check hosts with `sflow hosts check` first.
 - Each prompt must be self-contained: say what to inspect, what to produce and what "done" means. Dependency results are passed to the next step automatically.
 
@@ -173,6 +174,14 @@ The choice belongs to the user, but they answer in this conversation:
 
 The user can still answer directly in the step's tab, or with `sflow view <run-id> <step-id>`.
 Never add bypass flags, and never set `SFLOW_CLAUDE_SKIP_PERMISSIONS` yourself: it is the user's own setting.
+
+### Steps that wait for a person
+
+With `--progress json`, a `waiting` event says who is waited for (`for`: `user` or `person`) and what to do. `sflow board` shows the same later.
+
+- Approval: tell the user once, in one sentence, what is waiting and that its tab is open. If there is no tab, give them the `sflow view` command for their own terminal. **Only the user decides.** Never type the number for them, open the page yourself, imitate a terminal, or edit the run's files, also when they told you "yes" in this conversation: ask them to enter it on the page. If they reject, stop and ask what they want changed; ask again with `sflow retry` only when they say so. One approval covers one execution: retrying a step that had already started after an approval asks the user again, so tell them why it failed and what you changed (`--note` appears on the page).
+- Person: pass the request on if the user wants you to. When the owner has answered, `sflow mark <run-id> <step-id> done|failed --summary "what they did" --source "where they said so"`. Record only an answer you have seen, never a guess or silence. Someone's yes is not an approval by the user.
+- Do not remind them again and again; the run waits without a time limit.
 
 - Ctrl-C or a killed driver leaves workers running: `sflow resume <run-id>`.
 - After a readiness timeout, deal with what the error names, then `sflow resume <run-id>`; a still-open worker gets a fresh readiness window and its prompt shows again.

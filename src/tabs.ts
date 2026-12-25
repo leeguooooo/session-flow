@@ -7,7 +7,8 @@ import { stepLabel, type Lang } from "./lang";
 import { checked } from "./process";
 import { atomicWrite } from "./store";
 import { viewerAlive } from "./view";
-import type { Run } from "./types";
+import { cleanEnv } from "./human";
+import { isNative, type Run } from "./types";
 
 export type ViewKind = "rex" | "tmux" | "none";
 
@@ -49,6 +50,8 @@ export class Tabs {
   private path: string;
   // Sessions that already had their tab. One the user closed stays closed, also after a resume.
   private opened: Record<string, { kind: ViewKind; id: string }> = {};
+  // Approvals whose tab this driver opened. A resumed driver opens it again: the user is needed there.
+  private asked = new Set<string>();
   constructor(private run: Run, private kind: ViewKind, private cli: string[], private exists: (run: Run, id: string) => Promise<boolean>, private lang: Lang,
     private warn: (line: string) => void, private env: NodeJS.ProcessEnv = process.env) {
     this.path = join(run.dir, "views.json");
@@ -63,14 +66,21 @@ export class Tabs {
     if (this.kind === "none" || this.off) return;
     for (const step of this.run.workflow.steps) {
       const s = this.run.steps[step.id];
-      if (step.agent === "command" || s.remote || !["starting", "running"].includes(s.status)) continue;
+      const approval = step.agent === "approval" && s.status === "waiting";
+      if (approval) {
+        const key = viewKey(this.run, step.id), once = `${key} ${s.approval?.sha256}`;
+        if (this.asked.has(once) || viewerAlive(this.run, key)) continue;
+        this.asked.add(once);
+      } else if (!isNative(step) || s.remote || !["starting", "running"].includes(s.status)) continue;
       const root = sessionLead(this.run, step), key = viewKey(this.run, root);
-      if (this.opened[key] || viewerAlive(this.run, key)) continue;
+      if (!approval && (this.opened[key] || viewerAlive(this.run, key))) continue;
       try {
-        if (!await this.exists(this.run, step.id)) continue;
+        if (!approval && !await this.exists(this.run, step.id)) continue;
         const env: Record<string, string> = { SFLOW_LANG: this.lang };
         for (const key of ["PATH", "SFLOW_HOME", "SFLOW_TMUX_BIN"]) if (this.env[key]) env[key] = this.env[key]!;
-        const id = await openTab(this.kind, { label: stepLabel(root, this.lang), cwd: step.cwd, argv: [...this.cli, "view", this.run.id, root], env }, this.env);
+        const id = await openTab(this.kind, { label: (approval ? "✋ " : "") + stepLabel(root, this.lang), cwd: step.cwd,
+          // The tab is the user's even when an agent started the driver, so it must not look like the agent's shell.
+          argv: [...(approval ? cleanEnv : []), ...this.cli, "view", this.run.id, root], env }, this.env);
         this.opened[key] = { kind: this.kind, id }; atomicWrite(this.path, { version: 1, tabs: this.opened });
       } catch (e) {
         this.off = true;

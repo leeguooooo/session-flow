@@ -143,6 +143,8 @@ export interface SessionRuntime {
   continue?(run: Run, step: Step): Promise<void>;
   exists(run: Run, stepId: string): Promise<boolean>;
   stop(run: Run, stepId: string): Promise<void>;
+  // exists for watching: may reuse a look under a second old. Decisions to create or stop use exists.
+  alive?(run: Run, stepId: string): Promise<boolean>;
   // The menu the worker's TUI shows the user (trust, approval, login), if any.
   waitingOnPrompt?(run: Run, stepId: string): Promise<{ id: string; question: string[]; options: string[] } | null>;
   // A line from the worker's screen that explains why it has not accepted, if one is recognisable.

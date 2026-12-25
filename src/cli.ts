@@ -18,6 +18,7 @@ import { afterAnswer, parseMenu, menuKeys } from "./prompt";
 import { Tabs, resolveView, type ViewKind } from "./tabs";
 import { view } from "./view";
 import { detectLang } from "./lang";
+import { Pace, nudge } from "./pace";
 import { Progress, describe, type ProgressMode } from "./progress";
 import { reviewRun, renderReview } from "./review";
 import { doctor, renderChecks } from "./doctor";
@@ -57,10 +58,11 @@ function progressMode(list: string[]): ProgressMode {
 }
 // stdout keeps the machine-readable JSON (run id first, final state last); progress goes to stderr.
 async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode, viewKind: ViewKind) {
-  const progress = new Progress(run, runtime, mode); progress.start();
-  const tabs = viewKind === "none" ? undefined : new Tabs(run, viewKind, cli, (r, id) => runtime.exists(r, id), detectLang(), line => { if (mode === "text") console.error(line); });
+  const pace = new Pace(run);
+  const progress = new Progress(run, runtime, mode, undefined, undefined, pace); progress.start();
+  const tabs = viewKind === "none" ? undefined : new Tabs(run, viewKind, cli, (r, id) => runtime.alive(r, id), detectLang(), line => { if (mode === "text") console.error(line); });
   tabs?.start();
-  try { await drive(run, runtime, transport); } finally { await progress.stop(); await tabs?.stop(); }
+  try { await drive(run, runtime, transport, pace); } finally { await progress.stop(); await tabs?.stop(); }
   if (mode === "text") for (const line of renderReview(await reviewRun(run, runtime))) console.error(line);
   else if (mode === "json") console.error(JSON.stringify({ type: "review", ...await reviewRun(run, runtime) }));
 }
@@ -281,6 +283,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (menu.id !== id) throw new Error(`${step} now shows a different prompt (${menu.id}); show it to the user again: ${JSON.stringify(menu)}`);
     const keys = menuKeys(menu, Number(choice));
     await runtime.keys(run, step, keys);
+    nudge(run.dir);
     // The TUI redraws a moment after the keys. Until the answered menu leaves the screen it is not
     // a follow-up: only a different prompt is reported as nextPrompt (#7).
     const after = await afterAnswer(id, async () => parseMenu(await runtime.screen(run, step)));

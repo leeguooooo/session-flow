@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readSync, rmSync, writeFileSync } 
 import { join } from "node:path";
 import { sessionRoot } from "./config";
 import { stepLabel, type Lang } from "./lang";
+import { Pace } from "./pace";
 import { command } from "./process";
 import { resolveResult } from "./results";
 import { driverLive } from "./runs";
@@ -149,14 +150,22 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
       if (now?.code === 0 && now.stdout.trim() === windowName && (await command(["tmux", "-u", "rename-window", "-t", ownWindow, next]).catch(() => null))?.code === 0) windowName = next;
     }
   };
-  let busy = false;
-  const poll = async () => {
+  let busy = false, seen = "", polledAt = 0;
+  const pace = new Pace(run);
+  const poll = async (force = false) => {
     if (busy) return;
     busy = true;
     try {
+      // The record is a file and is read every second. tmux is asked less often once nothing changes.
       run = loadRun(runId);
-      const id = currentStep(run, root), open = ["starting", "running"].includes(run.steps[id].status);
-      const g = glance(run, id, { menu: open ? await rt.waitingOnPrompt(run, id) : null, driver: driverLive(run.dir) }, lang);
+      const id = currentStep(run, root), open = ["starting", "running"].includes(run.steps[id].status), driver = driverLive(run.dir);
+      const state = `${id} ${driver}`, moved = pace.follow(run);
+      if (moved || state !== seen) { seen = state; pace.changed(); force = true; }
+      if (!force && Date.now() - polledAt < pace.interval() - 100) return;
+      polledAt = Date.now();
+      const menu = open ? await rt.waitingOnPrompt(run, id) : null;
+      pace.waitingForUser(!!menu);
+      const g = glance(run, id, { menu, driver }, lang);
       const t = `=${session}:`, width = Number((await tmux("display-message", "-p", "-t", t, "#{window_width}"))?.stdout) || 80;
       const line = statusLine(g, run.id, width), key = JSON.stringify([line, g.phase]);
       if (key !== text) { text = key; await tmux("set-option", "-t", t, "@sflow", line.left, ";", "set-option", "-t", t, "@sflow_right", line.right, ";", "set-option", "-t", t, "status-style", STYLE[g.phase]); }
@@ -174,12 +183,13 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
           ";", "set-option", "-t", t, "mouse", "on",
           // Older tmux holds Esc for half a second, which every agent TUI uses.
           ";", "set-option", "-s", "escape-time", "10");
-        text = ""; await poll();
-        const timer = setInterval(() => { void poll(); }, 1000);
+        text = ""; await poll(true);
+        const timer = setInterval(() => { void poll(); }, 1000), resized = () => { void poll(true); };
+        process.on("SIGWINCH", resized);
         const { TMUX: _t, TMUX_PANE: _p, ...clean } = env;
         // -u: the tab may have no UTF-8 locale of its own.
         const child = Bun.spawn([rt.binary, "-u", "-S", run.socket, "attach-session", "-t", `=${session}`], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: clean as Record<string, string> });
-        await child.exited; clearInterval(timer);
+        await child.exited; clearInterval(timer); process.off("SIGWINCH", resized);
       }
       drainInput();
       if (await rt.exists(run, root)) {

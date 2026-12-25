@@ -9,7 +9,7 @@ Session Flow creates independent coding-agent sessions and advances a workflow w
 - `ocs.ts`: public `ocs send` and `ocs read --peek --since 0 --json`. Known channel names and structured message bodies avoid parsing human-readable send output. OCS send/dm JSON is useful but not required by this MVP.
 - `engine.ts`: one durable driver, dependency and concurrency scheduling, explicit worker-result reconciliation.
 - `worker.ts`: protocol wrapper for fetching an assignment and reporting acceptance/completion. Native OCS session identity and a per-step capability prevent accidental cross-step attribution.
-- `view.ts` (`sflow view`) and `tabs.ts`: watching a step. The agent always stays in the run's private tmux; a tab only attaches to it, so closing the tab, quitting Rex or losing the terminal never touches the step. `tabs.ts` runs beside the driver and opens one background tab per native session (a reuse chain shares it) in Rex or the user's tmux; its first failure prints one line and stops it, and nothing it does feeds back into step state. `view.ts` reads the run record, the screen and `driver.lock` once a second, so the status line stays true when the driver is gone. Opened tabs are listed in `views.json`, outside the run record, whose format and version are unchanged. It sets tmux options only on the private server, and renames only a tmux window sflow opened whose name is still its own; it never renames a Rex session. Worker text shown there loses control characters and tmux `#` expansions.
+- `view.ts` (`sflow view`) and `tabs.ts`: watching a step. The agent always stays in the run's private tmux; a tab only attaches to it, so closing the tab, quitting Rex or losing the terminal never touches the step. `tabs.ts` runs beside the driver and opens one background tab per native session (a reuse chain shares it) in Rex or the user's tmux; its first failure prints one line and stops it, and nothing it does feeds back into step state. `view.ts` reads the run record and `driver.lock` once a second and the screen at the pace described under Lifecycle, so the status line stays true when the driver is gone. Opened tabs are listed in `views.json`, outside the run record, whose format and version are unchanged. It sets tmux options only on the private server, and renames only a tmux window sflow opened whose name is still its own; it never renames a Rex session. Worker text shown there loses control characters and tmux `#` expansions.
 - `preflight.ts`: before a run is created, checks tmux, OCS and every agent CLI the workflow names (found on `PATH` and answering its version command) and reports all failures together with install hints. Nothing is created when any check fails.
 
 ## Lifecycle
@@ -21,6 +21,18 @@ Review → fix → review is unrolled into distinct steps (`review-1`, `fix-1`, 
 The driver persists dispatch intent before sending an assignment. After a crash it looks for exactly one matching task in OCS; it never blindly resends. Launch intent is durable before tmux creation. An existing session on this run's private socket is adopted; an absent session after uncertain creation is retained as `uncertain`, never recreated automatically.
 
 Workers fetch their task from OCS using `sflow task`. Returning the task requires explicit acceptance to be stored first. They report a terminal result with `sflow report`. Idle, CLI exit code, process exit, and message delivery are not completion evidence. A successful report is the worker's claim; downstream review and the human/main agent remain responsible for artifact verification.
+
+Looking costs processes (one `ocs read`, one tmux capture per open step), so `pace.ts`
+decides when to look. The driver looks every second while something is happening and
+every 5 seconds once 30 seconds pass without a change. A step that is starting and a prompt
+waiting for the user keep it at one second. A worker on this machine touches
+`.protocol/wake` after it sends an event, and `sflow answer` does the same; the waiting
+driver checks that file and `cancel.request` five times a second without starting a
+process. The file is a hint to look now, never evidence: the driver reads OCS as before, and
+a missed hint costs at most one slow interval. Driver, progress and tabs share one capture
+per step and second (`HostRouter.alive`, `waitingOnPrompt`). Creating, stopping or giving
+up on a session always asks tmux afresh. Reports from other hosts and new prompts on a
+running worker are found at the next look. `scripts/poll-benchmark.ts` counts the processes.
 
 Coordination is quiet: one assignment, one acceptance and one terminal result per
 step, all without waking another model. Complete results are immutable files;

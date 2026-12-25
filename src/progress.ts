@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { menuKeys, parseMenu, type Menu } from "./prompt";
+import type { Pace } from "./pace";
 import type { Run, Workflow } from "./types";
 import type { Menu as _Menu } from "./prompt";
 type PromptRuntime = { waitingOnPrompt(run: Run, id: string): Promise<_Menu | null>; screen(run: Run, id: string): Promise<string>; keys(run: Run, id: string, keys: string[]): Promise<void> };
@@ -60,7 +61,7 @@ export class Progress {
   private input?: ReturnType<typeof createInterface>;
 
   constructor(private run: Run, private runtime: PromptRuntime, private mode: ProgressMode,
-    private write: (line: string) => void = line => process.stderr.write(line + "\n"), private interactive = Boolean(process.stdin.isTTY)) {
+    private write: (line: string) => void = line => process.stderr.write(line + "\n"), private interactive = Boolean(process.stdin.isTTY), private pace?: Pace) {
     // A resumed run starts from its recorded state; only later changes are reported.
     for (const [id, s] of Object.entries(run.steps)) this.status.set(id, s.status);
   }
@@ -75,7 +76,15 @@ export class Progress {
       this.input = createInterface({ input: process.stdin });
       this.input.on("line", line => { void this.answer(line.trim()); });
     }
-    this.timer = setInterval(() => { void this.poll(); }, intervalMs);
+    if (!this.pace) { this.timer = setInterval(() => { void this.poll(); }, intervalMs); return; }
+    // Right after the driver's own look, whose screens are still fresh. A driver busy with one long
+    // look (a checkout, a slow host) must not silence progress, so it also polls by itself then.
+    const pace = this.pace;
+    let beat = -1, at = 0;
+    this.timer = setInterval(() => {
+      if (pace.beats === beat && Date.now() - at < pace.interval() + 1000) return;
+      beat = pace.beats; at = Date.now(); void this.poll();
+    }, 200);
   }
   async stop() {
     if (this.timer) clearInterval(this.timer);
@@ -126,6 +135,7 @@ export class Progress {
           .map(([id, s]) => `${id} ${since(Date.now() - s.hostWaitSince!)}`);
         if (waiting.length) this.write(`  waiting for a host: ${waiting.join("; ")}. See them with: sflow hosts check`);
       }
+      this.pace?.waitingForUser(this.prompts.size > 0);
     } finally { this.busy = false; }
   }
 
@@ -158,6 +168,7 @@ export class Progress {
     let keys: string[];
     try { keys = menuKeys(now, Number(m[2])); } catch (e) { this.write(`  ${(e as Error).message}`); return; }
     await this.runtime.keys(this.run, stepId, keys);
+    this.pace?.changed();
     this.prompts.delete(stepId); this.answered.set(stepId, { id: now.id, at: Date.now() });
     this.emit({ type: "answered", step: stepId, option: now.options[Number(m[2]) - 1] }, `${stepId}: answered "${now.options[Number(m[2]) - 1]}"`);
   }

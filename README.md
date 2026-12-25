@@ -90,6 +90,7 @@ sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # record a person's answer
 sflow add <run-id> <steps.json>       # more steps for a run that is still going
 sflow drop <run-id> <step-id>... [--reason "…"]  # take out steps that never started
+sflow first <run-id> <step-id>...     # start these before the other waiting steps
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -250,13 +251,16 @@ Approvals exist only where a workflow file has them; no preset or template adds 
 ```sh
 sflow add <run-id> more.json                      # {"steps": [ … ]}, written as in a workflow file
 sflow drop <run-id> docs announce --reason "not this week"
+sflow first <run-id> hotfix                       # next free slot goes to this one
 ```
 
 Steps already in the run keep their definition, their dependencies and their results. A new step may depend on any of them, finished or not, and on other new ones. If it works in the directory of an earlier write step, it must come after every step that already uses that directory.
 
 `drop` takes only steps that never started. If others depend on them, name those in the same command. The name of a dropped step cannot be used again in that run.
 
-Both take effect whole or not at all. The driver picks the change up at its next look, and the command waits for that. If the driver does not take it within a minute, the command takes the request back and nothing changes. When nothing drives the run, the change is recorded at once; `sflow resume <run-id>` goes on with it. Workers cannot use either command.
+`first` changes only which waiting steps get a free slot first, in the order you name them. What a named step still depends on moves forward with it. Running steps are not interrupted, dependencies and approvals hold as before, and an open approval is not asked again. To change what a step depends on, drop it and add it under a new name.
+
+Each takes effect whole or not at all. The driver picks the change up at its next look, and the command waits for that. If the driver does not take it within a minute, the command takes the request back and nothing changes. When nothing drives the run, the change is recorded at once; `sflow resume <run-id>` goes on with it. Workers cannot use these commands.
 
 With approvals in the run:
 

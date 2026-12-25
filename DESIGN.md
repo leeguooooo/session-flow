@@ -150,7 +150,7 @@ leave the driving machine. Templates and presets cannot contain them.
 
 ## Changing the steps of a run
 
-`sflow add` and `sflow drop` (`changes.ts`) never write the run record beside a live driver. The
+`sflow add`, `sflow drop` and `sflow first` (`changes.ts`) never write the run record beside a live driver. The
 command puts a request into `<run>/.changes/` (outside the workers' sandbox write roots). Whoever
 holds the driver lock takes it: the driver at the start of a look, or the command itself when the
 lock is free. A request changes hands by a rename, to `.taken` or, when the command gives up, to
@@ -173,6 +173,11 @@ steps themselves are not. An added command or write step with no approval before
 wherever it is shown; the marks on the page are outside the approved content, so they do not ask again.
 A command identical to one behind an approval, dropped ones included, is refused. That catches a
 copy, not a deliberate detour; the limits described for approvals apply here as well.
+
+Order. `sflow first` writes a list of step ids (`first` in the record) that only decides which ready
+step is offered a free slot first; the driver's start loop is its one reader. The workflow itself keeps
+its order, so an open approval page and its hash stay the same. sflow 0.12 reads such a run and
+ignores the list; its driver refuses the request.
 
 A changed run uses record version 8.
 

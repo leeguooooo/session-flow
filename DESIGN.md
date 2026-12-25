@@ -112,6 +112,19 @@ A run is open until it is done or cancelled; one without a driver and without a 
 or ending for three days is only counted. The text is for people and has no commands in it,
 in Chinese or English like the tabs; `--json` adds the `next` command for the driving agent.
 
+## Waking the coordinator
+
+`--wake` stores an OCS id in the record (`wake`; older versions ignore it, so the version stays).
+After each look the driver hands the record to `wake.ts`, which lists the situations that hold now:
+an approval or person waiting, a prompt on screen for ten seconds, a step that failed, is blocked for
+its own reason or uncertain, a step with dependencies that started, the end of the run. Those not in
+`<run>/wakes.json` go out as one `ocs dm`: `--as-decision` if any needs one, otherwise
+`--as-result`, which lets a busy session finish its turn. The list is written before sending and
+replaced on every change, so nothing is sent twice after a crash (it can be lost then; the board has
+it), and a situation that ended and came back is told again. A driver that starts waking later takes
+steps already started as known. Sending never holds up the run and its failure changes nothing. The
+messages quote step text as data and offer no way to answer an approval.
+
 ## Steps for people
 
 A `person` or `approval` step (`human.ts`) has no session, worker or timeout. When its

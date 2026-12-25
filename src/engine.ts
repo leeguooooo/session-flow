@@ -323,10 +323,11 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
   } else if (!Object.values(run.steps).some(s => active.has(s.status) || s.status === "waiting" || waitingForHost(s))) run.status = "blocked";
   saveRun(run);
 }
-export async function drive(run: Run, runtime: SessionRuntime, transport: Transport, pace = new Pace(run)) {
+export async function drive(run: Run, runtime: SessionRuntime, transport: Transport, pace = new Pace(run), looked?: () => Promise<void>) {
   while (run.status === "running") {
     await tick(run, runtime, transport);
     pace.beat();
+    await looked?.();
     if (run.status === "running") await pace.wait();
   }
   return run;

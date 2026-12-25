@@ -80,6 +80,17 @@ While it runs, `sflow run` prints each step's observed changes (starting, accept
 
 Started inside Rex or your own tmux, `sflow run`, `start` and `resume` also open one tab per agent session, in the background, when its step starts. The tab is the agent's real TUI, so you can read along, type to it or answer its prompt there. A line at the bottom says which step it is and whether it is working, waiting for you, stuck or no longer driven, with the command that continues it; the tab name carries the same mark. When the step ends the tab shows its result until you press Enter. Closing a tab never stops the agent. `--view none` or `SFLOW_VIEW=none` turns tabs off; `--view rex|tmux` picks one. In any other terminal, over plain SSH and in CI nothing opens and the output is unchanged; `sflow view <run-id> <step-id>` shows the same thing by hand. Steps on other hosts and command steps get no tab. Common step ids get Chinese names in a Chinese environment (`SFLOW_LANG=en|zh` overrides).
 
+**When an agent coordinates the run,** add `--wake me` (or `--wake <ocs id>`) to `run`, `start` or `resume`. sflow then sends that session an OCS message when:
+
+- a step waits for the user's approval or for a person, or its session stopped at a prompt for ten seconds;
+- a step failed, is blocked, or its outcome is unknown;
+- a finished step let later ones start;
+- the run ended.
+
+Accepted tasks, progress and finished steps that open nothing send no message. What is found in one look goes into one message, and each thing is told once, also across `resume`. If a message cannot be delivered, sflow prints a line, does not send it again, and the run goes on; `sflow board` always has the whole picture. An approval is still given only by the user, in its tab or their own terminal. `resume --wake none` ends the messages.
+
+A run ends when all its steps are done, and then takes no more steps. For work that goes on for days, put a `person` step such as `wrap-up` in it, owned by whoever decides that it is over: the run stays open for `sflow add` until that step is marked.
+
 From another terminal or an agent:
 
 ```sh

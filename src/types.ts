@@ -160,6 +160,8 @@ export interface Run {
   changes?: RunChange[];
   // Steps to start before the others when a slot is free, most wanted first (`sflow first`).
   first?: string[];
+  // OCS id of the session to wake when there is something for it to do (wake.ts).
+  wake?: string;
   // Set on a host's mirror of a run driven from another machine.
   mirror?: { driver: string };
 }

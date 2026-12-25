@@ -28,6 +28,7 @@ import { detectLang } from "./lang";
 import { Pace, nudge } from "./pace";
 import { Progress, describe, type ProgressMode } from "./progress";
 import { reviewRun, renderReview } from "./review";
+import { Waker, wakeAddress } from "./wake";
 import { doctor, renderChecks } from "./doctor";
 import { buildPreset, PRESETS } from "./presets";
 import { maybeNotice, runUpdateCheck, upgrade, UPDATE_CHECK_COMMAND } from "./upgrade";
@@ -43,7 +44,7 @@ const transport = new OcsTransport(), runtime = new HostRouter(new TmuxRuntime(c
 const args = process.argv.slice(2);
 function print(value: unknown) { console.log(JSON.stringify(value, null, 2)); }
 function publicRun(run: ReturnType<typeof loadRun>, full = false) {
-  return { version: run.version, id: run.id, name: run.workflow.name, status: run.status, channel: run.channel, ...(run.origin ? { origin: originSummary(run.origin) } : {}),
+  return { version: run.version, id: run.id, name: run.workflow.name, status: run.status, channel: run.channel, ...(run.origin ? { origin: originSummary(run.origin) } : {}), ...(run.wake ? { wake: run.wake } : {}),
     ...(run.changes?.length ? { changes: run.changes.map(c => ({ at: new Date(c.at).toISOString(), ...(c.added ? { added: c.added } : {}), ...(c.first ? { first: c.first } : {}), ...(c.dropped ? { dropped: c.dropped.map(d => d.step.id) } : {}), ...(c.reason ? { reason: c.reason } : {}) })) } : {}),
     steps: Object.fromEntries(Object.entries(run.steps).map(([id, { token: _, retry: _r, result, attempts, ...state }]) => [id, {
       ...state, ...(unapproved(run, run.workflow.steps.find(s => s.id === id)!) ? { approval: unapprovedNote(detectLang()) } : {}), ...(attempts?.length ? { attempts: attempts.map(({ result: old, ...a }) => ({ ...a, ...(old ? { result: { status: old.status, summary: String(old.summary ?? "").slice(0, 384),
@@ -60,6 +61,16 @@ function takeFlag(list: string[], name: string): string | undefined {
   if (value === undefined || value.startsWith("--")) throw new Error(`${name} needs a value`);
   list.splice(i, 2); return value;
 }
+// Before a run is created or resumed, so that a wrong address stops there.
+async function takeWake(list: string[]): Promise<string | undefined> {
+  const value = takeFlag(list, "--wake");
+  return value === undefined || value === "none" ? value : wakeAddress(value, transport.binary);
+}
+function setWake(run: ReturnType<typeof loadRun>, to: string | undefined) {
+  if (to === undefined) return;
+  if (to === "none") delete run.wake; else run.wake = to;
+  saveRun(run);
+}
 function progressMode(list: string[]): ProgressMode {
   const mode = takeFlag(list, "--progress") ?? "text";
   if (!["text", "json", "none"].includes(mode)) throw new Error("--progress text|json|none");
@@ -71,7 +82,8 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
   const progress = new Progress(run, runtime, mode, undefined, undefined, pace); progress.start();
   const tabs = viewKind === "none" ? undefined : new Tabs(run, viewKind, cli, (r, id) => runtime.alive(r, id), detectLang(), line => { if (mode === "text") console.error(line); });
   tabs?.start();
-  try { await drive(run, runtime, transport, pace); } finally { await progress.stop(); await tabs?.stop(); }
+  const waker = new Waker(run, runtime, transport.binary, line => { if (mode !== "none") console.error(mode === "json" ? JSON.stringify({ type: "warning", detail: line }) : line); });
+  try { await drive(run, runtime, transport, pace, () => waker.look()); } finally { await progress.stop(); await tabs?.stop(); await waker.stop(); }
   if (mode === "text") for (const line of renderReview(await reviewRun(run, runtime))) console.error(line);
   else if (mode === "json") console.error(JSON.stringify({ type: "review", ...await reviewRun(run, runtime) }));
 }
@@ -127,6 +139,9 @@ sflow stats <run-id>                 message counts and context bytes (not token
 sflow result <run-id> <step-id>       read one complete result on demand; --attempt n for an archived one
                                      run, start and resume open a tab per agent when started in Rex or
                                      tmux; --view none (or SFLOW_VIEW=none) turns that off
+                                     --wake me|<ocs id> on the same three messages that session when a step
+                                     needs a decision or stopped, a finished step let others start, or the
+                                     run ended; kept for later resumes, --wake none ends it
 sflow view <run-id> <step-id>         watch and use one step, with a status line and its result at the end
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
@@ -202,7 +217,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (cmd === "template") { templateCommand(args.slice(1)); return; }
   if (cmd === "config") { configCommand(args.slice(1)); return; }
   if (cmd === "start") {
-    const startArgs = args.slice(1), viewKind = resolveView(takeFlag(startArgs, "--view"));
+    const startArgs = args.slice(1), viewKind = resolveView(takeFlag(startArgs, "--view")), wake = await takeWake(startArgs);
     const { plan, dryRun, json, progress } = startPlan(startArgs);
     if (!json) for (const line of describePlan(plan)) console.error(line);
     if (dryRun) { print({ dryRun: true, ...plan }); return; }
@@ -210,7 +225,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     noteSkippedPermissions(plan.workflow, progress);
     await preflight(requiredTools(runtime.binary, transport.binary, plan.workflow.steps.filter(s => !s.host && !s.session).map(s => s.agent)));
     const hosts = freezeHosts(plan.workflow); await hostPreflight(plan.workflow, hosts);
-    const run = createRun(plan.workflow, plan.origin, hosts); print({ runId: run.id, channel: run.channel, origin: originSummary(plan.origin) });
+    const run = createRun(plan.workflow, plan.origin, hosts); setWake(run, wake); print({ runId: run.id, channel: run.channel, origin: originSummary(plan.origin) });
     const unlock = lockRun(run);
     try { await driveWatched(run, progress as ProgressMode, viewKind); } finally { unlock(); }
     print(publicRun(run)); if (run.status !== "done") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; } return;
@@ -225,8 +240,8 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   if (cmd === "validate" || cmd === "run") {
     const summary = cmd === "validate" && rest.length === 1 && rest[0] === "--summary";
     if (summary) rest.splice(0, 1);
-    const mode = cmd === "run" ? progressMode(rest) : "none", viewKind = cmd === "run" ? resolveView(takeFlag(rest, "--view")) : "none";
-    if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none] [--view auto|rex|tmux|none]" : " [--summary]"}`);
+    const mode = cmd === "run" ? progressMode(rest) : "none", viewKind = cmd === "run" ? resolveView(takeFlag(rest, "--view")) : "none", wake = cmd === "run" ? await takeWake(rest) : undefined;
+    if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none] [--view auto|rex|tmux|none] [--wake me|<ocs id>]" : " [--summary]"}`);
     const file = resolve(arg), workflow = parseWorkflow(JSON.parse(readFileSync(file, "utf8")), dirname(file));
     if (cmd === "validate") {
       if (summary) {
@@ -239,7 +254,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     noteSkippedPermissions(workflow, mode);
     await preflight(requiredTools(runtime.binary, transport.binary, workflow.steps.filter(s => !s.host && !s.session).map(s => s.agent)));
     const hosts = freezeHosts(workflow); await hostPreflight(workflow, hosts);
-    const run = createRun(workflow, undefined, hosts); print({ runId: run.id, channel: run.channel });
+    const run = createRun(workflow, undefined, hosts); setWake(run, wake); print({ runId: run.id, channel: run.channel });
     const unlock = lockRun(run);
     try { await driveWatched(run, mode, viewKind); } finally { unlock(); }
     print(publicRun(run)); if (run.status !== "done") { console.error(`Answer any prompt in sflow status (or logs/attach), then: sflow resume ${run.id}`); process.exitCode = 2; } return;
@@ -337,7 +352,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     if (after === "unchanged") { print({ step, answered, screen: "still shows the answered prompt; check sflow status before asking again" }); return; }
     print({ step, answered, ...(after ? { nextPrompt: after } : {}) }); return;
   }
-  const resumeMode = cmd === "resume" ? progressMode(rest) : "none", resumeView = cmd === "resume" ? resolveView(takeFlag(rest, "--view")) : "none";
+  const resumeMode = cmd === "resume" ? progressMode(rest) : "none", resumeView = cmd === "resume" ? resolveView(takeFlag(rest, "--view")) : "none", resumeWake = cmd === "resume" ? await takeWake(rest) : undefined;
   if (cmd === "review") {
     const json = rest[0] === "--json";
     if (rest.length > (json ? 1 : 0)) throw new Error("review <run-id> [--json]");
@@ -476,6 +491,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
           s.status = "starting"; s.promptAt = Date.now(); delete s.error;
         }
       }
+      setWake(run, resumeWake);
       noteSkippedPermissions(run.workflow, resumeMode);
       run.status = "running"; saveRun(run); await driveWatched(run, resumeMode, resumeView);
     }

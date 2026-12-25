@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boardRun, renderBoard } from "../src/board";
-import { parseWorkflow } from "../src/config";
+import { leaveRequest } from "../src/changes";
+import { parseSteps, parseWorkflow } from "../src/config";
 import { tick } from "../src/engine";
 import { approvalLines, approvalContent, decide, decideApproval, inAgent, loadContent, parseAnswer, CHANGED } from "../src/human";
 import { eventProof } from "../src/protocol";
@@ -129,7 +130,10 @@ test("a person step waits for its owner; an agent may record the answer only wit
   const { run, home } = setup([{ id: "ask", agent: "person", owner: "Ann Example", prompt: "Rotate the test key" }, { id: "use", dependsOn: ["ask"] }]), rt = new Runtime(), ch = new Channel(); await tick(run, rt, ch);
   expect(run.steps.ask.status).toBe("waiting"); expect(rt.started).toEqual([]);
   const board = { runs: [await boardRun(run, true, { exists: async () => true, waitingOnPrompt: async () => null })], older: 0, unreadable: [] };
-  expect(renderBoard(board, "zh").join("\n")).toContain("在等：ask，等 Ann Example：Rotate the test key。等了 不到 1 分钟"); expect(board.runs[0].steps[0].next).toContain("sflow mark");
+  expect(renderBoard(board, "zh").join("\n")).toContain("在等：ask，等 Ann Example：Rotate the test key。等了不到 1 分钟");
+  const asked = (request: string, minutes: number, lang: "zh" | "en") => { board.runs[0].steps[0] = { ...board.runs[0].steps[0], since: 0, waitingFor: { kind: "approval", request } }; return renderBoard(board, lang, minutes * 60_000).join("\n"); }, first = board.runs[0].steps[0];
+  expect(asked("把旧服务停掉。", 0, "zh")).toContain("把旧服务停掉。等了不到 1 分钟，"); expect(asked("发布吗？", 5, "zh")).toContain("发布吗？等了 5 分钟，"); expect(asked("Stop it.", 5, "en")).toContain("Stop it. 5 min so far"); board.runs[0].steps[0] = first;
+  expect(board.runs[0].steps[0].next).toContain("sflow mark");
   const cli = (env: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, [CLI, "mark", run.id, ...args], { env: { ...process.env, SFLOW_NO_UPDATE_CHECK: "1", ...env }, encoding: "utf8", timeout: 20_000 });
   expect(cli({}, "ask", "done", "--summary", "rotated").stderr).toContain("say where Ann Example said so"); expect(cli({ SFLOW_TOKEN: "t", SFLOW_STEP_ID: "use" }, "ask", "done", "--summary", "x", "--source", "y").stderr).toContain("a worker cannot");
   expect(cli({}, "use", "done", "--summary", "x", "--source", "y").stderr).toContain("not a step for a person");
@@ -174,4 +178,27 @@ tmuxTest("the user approves on the page in a terminal and the run goes on; an ag
     tmux("send-keys", "-t", "user", /To approve: type (\d{4})/.exec(page)![1], "Enter"); expect(await until(() => tmux("capture-pane", "-p", "-t", "user").includes("Approved."))).toBe(true);
     expect(await driver.exited).toBe(0); expect(existsSync(join(home, "went"))).toBe(true); expect(loadRun(id).steps.approve.result).toMatchObject({ approved: true, terminal: expect.stringContaining("/dev/") });
   } finally { driver.kill(); tmux("kill-server"); }
+}, 120_000);
+
+tmuxTest("an open page follows the run by itself; a line not entered yet decides nothing", async () => {
+  const { run, project, home, rt, ch } = await toApproval(), sock = join(mkdtempSync(join(tmpdir(), "sfh-")), "t"); dirs.push(join(sock, ".."));
+  const tmux = (...a: string[]) => spawnSync("tmux", ["-S", sock, ...a], { encoding: "utf8" }).stdout, screen = () => tmux("capture-pane", "-p", "-t", "user"), number = () => /To approve: type (\d{4})/.exec(screen())?.[1];
+  const until = async (f: () => boolean) => { for (let i = 0; i < 300; i++) { if (f()) return; await Bun.sleep(100); } throw new Error(`not on the page:\n${screen()}`); };
+  const add = async (...steps: object[]) => { leaveRequest(run, { add: { steps: parseSteps(steps.map(s => ({ cwd: project, agent: "codex", prompt: "task", ...s })), home) } }); await tick(run, rt, ch); };
+  try {
+    tmux("new-session", "-d", "-s", "user", "-x", "150", "-y", "50", "env", ...["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI", "PI_CODING_AGENT", "ANTIGRAVITY_AGENT", "REX_BLOCK"].flatMap(k => ["-u", k]),
+      `SFLOW_HOME=${process.env.SFLOW_HOME}`, "SFLOW_LANG=en", "SFLOW_NO_UPDATE_CHECK=1", "sh", "-c", `'${process.execPath}' '${CLI}' view ${run.id} approve; echo LEFT; sleep 60`);
+    await until(() => !!number()); const first = number()!; await Bun.sleep(1500); expect(number()).toBe(first); expect(screen()).not.toContain("has changed since");
+    // "n" would reject; it was typed for the old page and Enter comes after the new one.
+    tmux("send-keys", "-t", "user", "n"); await add({ id: "more", prompt: "one more thing", dependsOn: ["approve"] });
+    await until(() => screen().includes("one more thing") && !!number()); expect(screen()).toContain("has changed since"); expect(screen()).toContain("it decided nothing"); expect(number()).not.toBe(first);
+    tmux("send-keys", "-t", "user", "Enter"); await Bun.sleep(1000); await tick(run, rt, ch); expect(run.steps.approve.status).toBe("waiting"); expect(existsSync(join(run.dir, "approve", "decision.json"))).toBe(false);
+    // The old number is worth nothing, and a step beside the approval shows up too.
+    await until(() => !!number()); tmux("send-keys", "-t", "user", number() === first ? "0000" : first, "Enter"); await until(() => screen().includes("Nothing was decided"));
+    const sha = run.steps.approve.approval!.sha256;
+    await add({ id: "aside", agent: "command", command: ["echo", "beside"], dependsOn: ["impl"] }); expect(run.steps.approve.approval!.sha256).toBe(sha); await until(() => screen().includes("not waiting for your approval") && !!number());
+    // Stopped while a line is half typed: the page says so and stays until Enter.
+    tmux("send-keys", "-t", "user", "12"); await Bun.sleep(300); writeFileSync(join(run.dir, "cancel.request"), ""); await tick(run, rt, ch);
+    await until(() => screen().includes("This step was stopped")); await Bun.sleep(500); expect(screen()).not.toContain("LEFT"); tmux("send-keys", "-t", "user", "Enter"); await until(() => screen().includes("LEFT"));
+  } finally { tmux("kill-server"); }
 }, 120_000);

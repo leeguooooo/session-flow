@@ -133,6 +133,9 @@ while being prepared has not used the approval. An unknown start counts as begun
 A directory that steps after the approval have begun to write is not compared any more. A
 snapshot that cannot be taken blocks the step: nobody can approve what sflow cannot pin down.
 
+An open page looks at the record twice a second and redraws itself, with a new number, when what it
+shows has changed or the step has ended. A line that was not entered yet is thrown away then.
+
 An approval is taken on its page (`sflow view`) or in the driver's own terminal, by typing a
 number made up for that display. It is in no file or event. Both refuse without a terminal
 and in an agent's shell (known by its environment variables); a tab sflow opens for the page

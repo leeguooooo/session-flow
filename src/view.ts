@@ -113,17 +113,34 @@ export function viewerAlive(run: Run, key: string): boolean {
   } catch { return false; }
 }
 
-// Keys typed for the agent just as its session ended must not answer the page below.
-function drainInput() {
+// Keys typed for the agent just as its session ended must not answer the page below. Says whether
+// there were any; a line not yet entered counts, it leaves the terminal's own buffer here.
+function drainInput(): boolean {
   const stty = (...args: string[]) => spawnSync("stty", args, { stdio: ["inherit", "ignore", "ignore"] });
   const buffer = Buffer.alloc(4096);
+  let some = false;
   stty("-icanon", "-echo", "min", "0", "time", "3");
-  try { for (let i = 0; i < 50 && readSync(0, buffer) > 0; i++); } catch {}
-  stty("sane");
+  try { for (let i = 0; i < 50 && readSync(0, buffer) > 0; i++) some = true; } catch {}
+  stty("sane"); return some;
 }
 function readLine(): string | null {
   const buffer = Buffer.alloc(1024);
   try { const n = readSync(0, buffer); return n ? buffer.toString("utf8", 0, n).trim() : null; } catch { return null; }
+}
+
+// One line, or "changed" as soon as the page is out of date. A read of our own could not be called off
+// and would swallow the next line, so a child reads; what was typed without Enter stays in the
+// terminal for drainInput.
+async function lineUnless(changed: () => boolean): Promise<string | null | "changed"> {
+  const child = Bun.spawn(["/bin/sh", "-c", 'IFS= read -r line || exit 1; printf "%s\\n" "$line"'], { stdin: "inherit", stdout: "pipe", stderr: "ignore" });
+  const line = Promise.all([new Response(child.stdout).text(), child.exited]).then(([text, code]) => ({ line: code === 0 ? text.trim() : null }));
+  try {
+    for (;;) {
+      const got = await Promise.race([line, Bun.sleep(500)]);
+      if (got) return got.line;
+      if (changed()) return "changed";
+    }
+  } finally { child.kill("SIGKILL"); await child.exited; }
 }
 
 // The page of an approval step: what is asked, then one line of input. Only this page and the
@@ -132,7 +149,15 @@ async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.P
   const say = (z: string, e: string) => lang === "zh" ? z : e, label = stepLabel(step.id, lang);
   if (inAgent(env)) throw new Error(`${step.id} needs the user's own approval; an agent cannot give it. Ask the user to open the step's tab`);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("an approval is given in a terminal by the user; ask them to open the step's tab");
-  let run = loadRun(runId), refused = "";
+  let run = loadRun(runId), refused = "", last: string | undefined;
+  // All that the page says, but for its number: also the added steps that need no approval.
+  const text = (r: Run, content: ReturnType<typeof loadContent>) => approvalLines(r, content, "0000", lang).join("\n");
+  const outdated = (): boolean => {
+    try {
+      const now = loadRun(runId);
+      return now.steps[step.id].status !== "waiting" || text(now, loadContent(now, step.id)) !== last;
+    } catch { return false; } // being written; the next look tells
+  };
   const s = () => run.steps[step.id], key = viewKey(run, step.id);
   if (["pending", "blocked"].includes(s().status)) throw new Error(`${step.id} is ${s().status}; there is nothing to approve now`);
   mkdirSync(join(run.dir, ".views"), { recursive: true, mode: 0o700 }); writeFileSync(pidFile(run, key), String(process.pid), { mode: 0o600 });
@@ -145,6 +170,8 @@ async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.P
     for (;;) {
       run = loadRun(runId);
       if (s().status !== "waiting") {
+        // Whatever was being typed was for the question, not for the page that closes on Enter.
+        if (last !== undefined) drainInput();
         const ok = s().status === "done";
         await mark(ok ? "done" : "stopped", label);
         close(ok ? say("已批准，流程接着往下走。", "Approved. The run goes on.") : s().status === "failed" ? say("已拒绝，后面的步骤不会执行。", "Rejected. The steps after it will not run.") : say("这一步已经停止，不需要你批了。", "This step was stopped; no approval is needed."));
@@ -154,12 +181,15 @@ async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.P
       try { content = loadContent(run, step.id); } catch (e) { if (refused) throw e; refused = "once"; await Bun.sleep(1500); continue; }
       refused = "";
       const sha256 = s().approval!.sha256, code = newCode(), changes = content.workspaces.some(w => w.changes.length);
-      const show = () => console.log(["\x1b[2J\x1b[H" + approvalLines(run, content, code, lang, s().error).join("\n"), ...(changes ? [say("看完整改动：输入 d，按回车", "To read the full changes: type d and press Enter")] : [])].join("\n"));
-      drainInput(); show(); await mark("needs-user", say("等你批准", "waiting for your approval"));
+      const now = text(run, content), changed = last !== undefined && last !== now, why = changed ? CHANGED : s().error; last = now;
+      const typed = drainInput() && changed;
+      const show = () => console.log(["\x1b[2J\x1b[H" + approvalLines(run, content, code, lang, why).join("\n"),
+        ...(typed ? [say("你刚才没输完的内容已经清掉，没有生效。", "What you had begun to type was cleared; it decided nothing.")] : []), ...(changes ? [say("看完整改动：输入 d，按回车", "To read the full changes: type d and press Enter")] : [])].join("\n"));
+      show(); await mark("needs-user", say("等你批准", "waiting for your approval"));
       for (;;) {
-        const line = readLine();
+        const line = await lineUnless(outdated);
         if (line === null) return;
-        if (line === "") break;
+        if (line === "" || line === "changed") break;
         if (line.toLowerCase() === "d" && changes) { await showDiff(run, content); show(); continue; }
         const answer = parseAnswer(line, code);
         if (!answer) { console.log(say(`没有生效。批准请输入 ${code}，拒绝请输入 n。`, `Nothing was decided. Type ${code} to approve or n to reject.`)); continue; }

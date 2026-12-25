@@ -110,10 +110,13 @@ export function renderBoard(board: Board, lang: Lang, now = Date.now()): string[
   if (board.unreadable.length) lines.push("", say(`有 ${board.unreadable.length} 份记录读不出来，没有列出。`, `${board.unreadable.length} run record(s) could not be read and are not listed.`));
   return lines;
 }
+// People write requests with or without a full stop; the line goes on after exactly one.
+const sentence = (text: string, lang: Lang) => /[。．.!！?？…]$/.test(text) ? text + (lang === "zh" ? "" : " ") : text + (lang === "zh" ? "。" : ". ");
 function detail(s: BoardStep, lang: Lang, now: number): string {
   const zh = lang === "zh", who = s.agent === "command" ? (zh ? "命令" : "the command") : s.agent, at = s.host ? (zh ? `在 ${s.host} 上` : ` on ${s.host}`) : "";
   const time = s.since === undefined ? "" : span(now - s.since, lang), w = s.waitingFor;
-  if (s.state === "working") return s.status !== "running" ? (zh ? `${who} ${at}正在启动` : `${who}${at} is starting`) : zh ? `${who} ${at}跑了 ${time}` : `${who}${at}, ${time} so far`;
+  const waited = `等了${/^\d/.test(time) ? " " : ""}${time}`;
+  if (s.state === "working") return s.status !== "running" ? (zh ? `${who} ${at}正在启动` : `${who}${at} is starting`) : zh ? `${who} ${at}跑了${/^\d/.test(time) ? " " : ""}${time}` : `${who}${at}, ${time} so far`;
   if (s.state === "stuck") {
     if (s.agent === "approval" && s.status === "failed") return zh ? `没有批准（${time}前）：${plain(s.why ?? "", 160)}` : `not approved (${time} ago): ${plain(s.why ?? "", 160)}`;
     const word = { failed: ["失败", "failed"], blocked: ["做不下去", "blocked"], uncertain: ["不知道做没做完", "outcome unknown"] }[s.status] ?? ["中断", "interrupted"];
@@ -122,11 +125,11 @@ function detail(s: BoardStep, lang: Lang, now: number): string {
   }
   if (w?.kind === "user") {
     const question = plain(w.prompt.question.filter(Boolean).slice(-3).join(" "), 160);
-    return zh ? `${who} 停下来问你：${question || "需要你选一项"}。在它的标签页里选，或告诉主会话选哪个` : `${who} asks: ${question || "pick an option"}. Choose in its tab, or tell the main session which one`;
+    return zh ? `${who} 停下来问你：${sentence(question || "需要你选一项", lang)}在它的标签页里选，或告诉主会话选哪个` : `${who} asks: ${sentence(question || "pick an option", lang)}Choose in its tab, or tell the main session which one`;
   }
-  if (w?.kind === "approval") return zh ? `要你批准：${plain(w.request, 160)}。等了 ${time}，在它的标签页里批` : `your approval: ${plain(w.request, 160)}. ${time} so far; decide in its tab`;
-  if (w?.kind === "person") return zh ? `等 ${plain(w.owner)}：${plain(w.request, 160)}。等了 ${time}` : `for ${plain(w.owner)}: ${plain(w.request, 160)}. ${time} so far`;
+  if (w?.kind === "approval") return zh ? `要你批准：${sentence(plain(w.request, 160), lang)}${waited}，在它的标签页里批` : `your approval: ${sentence(plain(w.request, 160), lang)}${time} so far; decide in its tab`;
+  if (w?.kind === "person") return zh ? `等 ${plain(w.owner)}：${sentence(plain(w.request, 160), lang)}${waited}` : `for ${plain(w.owner)}: ${sentence(plain(w.request, 160), lang)}${time} so far`;
   if (w?.kind === "steps") return zh ? `${w.steps.map(x => stepLabel(x, lang)).join("、")}做完才能开始` : `starts after ${w.steps.join(", ")}`;
-  if (w?.kind === "host") return zh ? `等机器空出来，等了 ${time}` : `for a free machine, ${time} so far`;
+  if (w?.kind === "host") return zh ? `等机器空出来，${waited}` : `for a free machine, ${time} so far`;
   return zh ? "排队，等前面的步骤让出位置" : "queued until another step makes room";
 }

@@ -56,6 +56,8 @@ export async function beginObservation(run: Run, step: Step) {
   if (!cwd || state.baseline) return;
   const path = join(run.dir, `${step.id}-before`), before = await snapshot(cwd, path);
   state.baseline = path;
+  // The person who retried this step chose to go on from the checkout as it is now.
+  if (state.acceptCheckout) return;
   const previous = run.workflow.steps.filter(s => run.steps[s.id].observedEnd).map(s => run.steps[s.id])
     .filter(s => readSnapshot(s.observedEnd!).root === before.root).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))[0];
   if (previous && !sameSnapshot(readSnapshot(previous.observedEnd!), before)) throw new Error("checkout changed outside the workflow between steps; inspect snapshots and start a new run");

@@ -17,7 +17,7 @@ assignment instead of this skill. Never start a new run from inside a worker.
 ## Setup
 
 ```sh
-sflow version || use install sflow@0.9.2
+sflow version || use install sflow@0.10.0
 ```
 
 Without the use manager, download a matching archive from [GitHub Releases](https://github.com/leeguooooo/session-flow/releases), verify the SHA-256 sidecar, and put the binary on PATH.
@@ -172,7 +172,13 @@ Never add bypass flags, and never set `SFLOW_CLAUDE_SKIP_PERMISSIONS` yourself: 
 - Ctrl-C or a killed driver leaves workers running: `sflow resume <run-id>`.
 - After a readiness timeout, deal with what the error names, then `sflow resume <run-id>`; a still-open worker gets a fresh readiness window and its prompt shows again.
 - `sflow stop <run-id>` stops this run's workers and keeps their records.
-- A `failed` or `blocked` report is final for that run. Retry with a new run; sflow never resends an uncertain assignment by itself.
+- A step that ended `failed` or `blocked`: read why (`sflow review`, `sflow logs`), fix the cause, then run only that step again with `sflow retry <run-id> <step-id> --note "what changed"`. It keeps finished steps, archives the old attempt and drives the run on, so run it in the background like `sflow run`. Never retry just to see whether it passes this time.
+- A write step restarts from the files it first began with, so a fix committed to the project since then is not in it (start a new run if the step needs that); `--from last` keeps the failed attempt's edits. An in-place step needs `--from last`; show the user what is in their checkout first.
+- When `sflow retry` refuses, do what it says before adding a flag. A flag states something you have checked; it is not a way past the refusal:
+  - `--stop-worker`: only after you read the original session (`sflow logs`) and it is stuck or idle, not working.
+  - `--inspected "…"`: only after you looked at the original session and its worktree. Write what you actually saw. The old attempt may already have pushed or sent something; check, and tell the user if running it again could repeat that.
+  - `--beyond-limit`: only when the user has seen why each attempt failed and asked for one more. Never add it on your own; one yes covers one attempt.
+- Agent steps on other machines, and commands with an unknown outcome, cannot be retried; start a new run.
 
 ## Reporting back
 

@@ -69,6 +69,32 @@ export interface StepState {
   // Paths on that host: its run directory, and the working directory of this step.
   remote?: { dir: string; cwd?: string; base?: string; materialized?: boolean; localTree?: string; pathMap?: Record<string, string> };
   job?: JobState;
+  // Which attempt this state describes (absent: the first), and the ones `sflow retry` archived.
+  attempt?: number;
+  attempts?: AttemptRecord[];
+  // The step whose session this one runs in, once a retry replaced the original session.
+  lead?: string;
+  // The files a write step in a worktree started from: a commit, plus the uncommitted files on top of it as
+  // a commit in the run's own object store. Without it only --from last can retry the step.
+  start?: Source;
+  startError?: string;
+  // Set by a retry for the new attempt: the worktree is already in place; the in-place checkout is
+  // accepted as it is; what to tell the worker.
+  prepared?: boolean;
+  acceptCheckout?: boolean;
+  retried?: { from?: "start" | "last"; note?: string };
+  // A retry that has begun moving files. Finished by the next retry or resume after a crash.
+  retry?: RetryIntent;
+}
+export interface Source { head: string; commit?: string; tree?: string }
+export interface RetryIntent { attempt: number; from?: "start" | "last"; source?: Source; hadWorktree?: boolean; note?: string; inspected?: string }
+export interface AttemptRecord {
+  attempt: number; status: StepStatus; session: string; dir: string;
+  actor?: string; startedAt?: number; finishedAt?: number; error?: string; result?: Record<string, unknown>;
+  host?: string; jobId?: string; worktree?: string; branch?: string; baseline?: string; observedEnd?: string;
+  // How this attempt itself was started, when it was a retry; and what the person saw when its
+  // outcome was unknown.
+  from?: "start" | "last"; note?: string; inspected?: string;
 }
 export interface JobState {
   id: string;
@@ -90,7 +116,7 @@ export interface RunOrigin {
   params: Record<string, Scalar>; roles: Record<string, { agent: Agent; model?: string; instructions?: string; sources: Record<string, string> }>;
 }
 export interface Run {
-  version: 1 | 2 | 3 | 4 | 5;
+  version: 1 | 2 | 3 | 4 | 5 | 6;
   origin?: RunOrigin;
   id: string;
   channel: string;
@@ -115,6 +141,9 @@ export interface TaskEvent {
   dependencies: Record<string, Record<string, unknown>>;
   workspaceObservation?: { baseline: string; dependencies: Record<string, { baseline: string; end?: string }>; warning: string };
   dependencyManifest?: { path: string; sha256: string; count: number };
+  // Absent for a first attempt. The previous attempt's words are evidence, not instructions.
+  attempt?: number;
+  retry?: { note?: string; from?: string; guide: string; previous: Record<string, unknown> };
   // On another host: driver paths named in dependencies and where their copies are here.
   pathMap?: Record<string, string>;
   // Dependency files too large to copy to that host; read them on the driver machine.

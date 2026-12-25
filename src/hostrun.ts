@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { checked } from "./process";
 import { saveRun } from "./store";
+import { attemptOf } from "./attempts";
 import { sessionRoot, workspaceRoot } from "./config";
 import { candidates, LocalLink, SshLink, unfit, type Hello, type Link } from "./hosts";
 import { freeze, push, type Frozen } from "./gitsync";
@@ -129,8 +130,8 @@ export class HostRouter implements SessionRuntime {
       return writeRoot ? { ...rest, worktree: undefined, inPlace: true } : rest;
     });
     // Mirrors contain native-agent steps only, so they need none of record 5's
-    // input-none command semantics. Keep protocol-3 hosts able to load them.
-    return { version: run.version === 5 ? 4 : run.version, id: run.id, channel: run.channel, createdAt: run.createdAt, status: "running",
+    // input-none command semantics, and never a retried step (record 6). Keep protocol-3 hosts able to load them.
+    return { version: run.version >= 5 ? 4 : run.version, id: run.id, channel: run.channel, createdAt: run.createdAt, status: "running",
       workflow: { ...run.workflow, steps },
       steps: Object.fromEntries([...ids].map(id => [id, { status: "starting", token: run.steps[id].token, session: run.steps[id].session,
         ...(run.steps[id].actor ? { actor: run.steps[id].actor } : {}) }])) };
@@ -371,7 +372,8 @@ export class HostRouter implements SessionRuntime {
   // ---- command steps: a job journal on a host (or this machine) ----
   async startCommand(run: Run, step: Step): Promise<Outcome> {
     const s = run.steps[step.id];
-    s.job ??= { id: `${run.id}-${step.id}`, phase: "placing" };
+    // A retry is a new job. Hosts of any version accept this form of id; the old id stays a tombstone.
+    s.job ??= { id: `${attemptOf(s) > 1 ? randomUUID() : run.id}-${step.id}`, phase: "placing" };
     // A start that was already sent is only ever looked up by its job id, never sent again.
     if (s.job.phase === "starting" && s.host) return this.adopt(run, step, this.link(run, s.host), "a previous start's answer was lost");
     if (step.input !== "none" && !s.job.commit) {

@@ -2,7 +2,9 @@ import { mkdirSync, writeFileSync, existsSync, chmodSync, realpathSync } from "n
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { checked, command, cleanEnv, quote } from "./process";
-import { sessionRoot } from "./config";
+import { workspaceRoot } from "./config";
+import { attemptOf, sessionMembers, wrapperName } from "./attempts";
+import { freeze } from "./gitsync";
 import { saveRun } from "./store";
 import { stepWorkspace } from "./context";
 import { diagnoseScreen, parseMenu, type Menu } from "./prompt";
@@ -102,21 +104,35 @@ export class TmuxRuntime implements SessionRuntime {
       // Reuse the worktree an ancestor write step made; config guarantees it is not in use.
       const cwd = stepWorkspace(run, step);
       if (!existsSync(cwd)) throw new Error(`workspace ${cwd} is gone; nothing to continue in`);
-      state.cwd = cwd; saveRun(run);
+      state.cwd = cwd;
+      // What a retry of this step would go back to: the earlier steps' uncommitted work, which no
+      // commit holds. Nothing depends on it now, so a failure is only recorded.
+      const owner = run.workflow.steps.find(s => s.id === workspaceRoot(run.workflow.steps, step))!;
+      if (!run.mirror && !owner.inPlace && !state.start && !state.startError) {
+        try { const f = await freeze(cwd, join(run.dir, "objects")); state.start = { head: f.head, commit: f.commit, tree: f.tree }; }
+        catch (e) { state.startError = (e as Error).message.slice(0, 300); }
+      }
+      saveRun(run);
     } else if (step.worktree && !continuation) {
       const cwd = join(dir, "worktree");
       state.cwd = cwd; saveRun(run);
-      if (existsSync(cwd)) throw new Error("worktree already exists; inspect it instead of reusing automatically");
-      await checked(["git", "-C", step.cwd, "worktree", "add", "-b", `sflow/${run.id}/${step.id}`, cwd, "HEAD"]);
+      if (state.prepared) {
+        if (!existsSync(cwd)) throw new Error(`the worktree prepared for this retry is gone: ${cwd}`);
+      } else {
+        if (existsSync(cwd)) throw new Error("worktree already exists; inspect it instead of reusing automatically");
+        const head = (await checked(["git", "-C", step.cwd, "rev-parse", "--verify", "HEAD^{commit}"])).trim();
+        await checked(["git", "-C", step.cwd, "worktree", "add", "-b", `sflow/${run.id}/${step.id}`, cwd, head]);
+        state.start = { head }; saveRun(run);
+      }
     }
     // Codex intentionally filters inherited shell environment variables. A
     // per-worker protocol wrapper restores only this run's context; no global
     // shell_environment_policy override or credential inheritance is required.
-    const protocol = join(dir, "worker");
+    const protocol = join(dir, wrapperName(state));
     // A private temp directory the worker may write, so tests that create temp files run without a
     // sandbox approval (Codex excludes /tmp and the inherited TMPDIR; this one is added explicitly).
     // It sits in the system temp, not in sflow's state: a project must never be inside that.
-    const tmp = join(tmpdir(), `sflow-${run.id.slice(0, 8)}-${step.id}`);
+    const tmp = join(tmpdir(), `sflow-${run.id.slice(0, 8)}-${step.id}${attemptOf(state) > 1 ? `.${attemptOf(state)}` : ""}`);
     mkdirSync(tmp, { mode: 0o700, recursive: true });
     const contextEnv: Record<string, string> = {
       SFLOW_HOME: process.env.SFLOW_HOME ?? join(homedir(), ".local/state/session-flow"),
@@ -149,8 +165,8 @@ Report once using ${cliText} report done '<summary>' (or failed/blocked), adding
         // A read-only step starts outside its project, so it may read that too; otherwise every
         // read of it asks "outside the working directories".
         claude: { settings: claudeSettings(dir, [run.dir, ...(step.policy === "read-only" ? [step.cwd] : [])]), name: `sflow-${step.id}`,
-          allowedTools: run.workflow.steps.filter(s => sessionRoot(run.workflow.steps, s) === sessionRoot(run.workflow.steps, step))
-            .map(s => { const p = join(run.dir, s.id, "worker"); return allowWorker(p, quote(p)); }).join(",") } });
+          allowedTools: sessionMembers(run, step)
+            .map(s => { const p = join(run.dir, s.id, wrapperName(run.steps[s.id])); return allowWorker(p, quote(p)); }).join(",") } });
     } else if (step.agent === "agy") {
       argv = nativeArgv("agy", { model: step.model, prompt, readOnly: step.policy === "read-only", dirs: [commonCwd, dir, ocsHome()] });
     } else if (step.agent === "codex") {
@@ -171,7 +187,7 @@ Report once using ${cliText} report done '<summary>' (or failed/blocked), adding
   async stop(run: Run, id: string) {
     if (await this.exists(run, id)) {
       const output = await checked([this.binary, "-S", run.socket, "capture-pane", "-p", "-t", `${run.steps[id].session}:0.0`, "-S", "-2000"]);
-      for (const member of run.workflow.steps.filter(s => sessionRoot(run.workflow.steps, s) === sessionRoot(run.workflow.steps, run.workflow.steps.find(s => s.id === id)!))) {
+      for (const member of sessionMembers(run, run.workflow.steps.find(s => s.id === id)!)) {
         if (existsSync(join(run.dir, member.id))) writeFileSync(join(run.dir, member.id, "terminal.txt"), output, { mode: 0o600 });
       }
       await checked([this.binary, "-S", run.socket, "kill-session", "-t", `=${run.steps[id].session}`]);

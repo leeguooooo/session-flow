@@ -77,7 +77,10 @@ sflow never commits, merges or removes worktrees for you.
 | a prompt is waiting | answer it in the run terminal, or `sflow answer <run-id> <step> <prompt-id> <n>` (ids from `sflow status`) |
 | you pressed Ctrl-C or closed the terminal | workers keep running; `sflow resume <run-id>` reconciles their reports and continues |
 | "no acceptance within …" | the error quotes the worker screen (a backend or sign-in error) or says the cause is unknown; look with `sflow logs`, fix it, then `sflow resume <run-id>` — a still-open worker gets a fresh readiness window |
-| a worker reported `failed` or `blocked` | final for that run. Fix the cause and start a new run; it gets a new worktree |
-| a step is `uncertain` (assignment or launch outcome unknown) | sflow never resends or recreates it. Check `sflow review` and `sflow logs`, then `sflow stop <run-id>` and start a new run |
+| a worker reported `failed` or `blocked` | fix the cause, then `sflow retry <run-id> <step> --note "what changed"`; finished steps are kept and a write step gets a new copy of its worktree |
+| a step is `uncertain` (assignment or launch outcome unknown) | sflow never resends or recreates it by itself. Check `sflow review` and `sflow logs`. If the original really ended unfinished, `sflow retry <run-id> <step> --inspected "what you saw"`; it may repeat anything the original already pushed or sent |
+| a step was tried three times | `sflow retry` stops and lists why each attempt failed. Decide whether to change the task in a new run or allow one more with `--beyond-limit` |
 
-There is no automatic "retry from step". To reuse a finished step's work in a new run, put what is needed into the new step's prompt, or point it at the old result (`sflow result <old-run> <step>`) and ask it to verify that evidence before relying on it. To build on an old worktree, commit it and merge its branch into your project (section 4), then start the new run from the project.
+Nothing is retried automatically. The attempt you replace is kept: its files are in `<run>/<step>.1/`, its edits in `<step>.1/worktree` on branch `sflow/<run-id>/<step>.1`. The new worktree is at the old path and starts from the files the step first began with; add `--from last` to start from the failed attempt's edits. Remove the old worktree and branch as in section 4 when you no longer need them.
+
+To reuse a finished step's work in a new run instead, put what is needed into the new step's prompt, or point it at the old result (`sflow result <old-run> <step>`) and ask it to verify that evidence before relying on it. To build on an old worktree, commit it and merge its branch into your project (section 4), then start the new run from the project.

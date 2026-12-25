@@ -38,4 +38,6 @@ case "$url" in *.sha256) cp "$FIXTURE/checksum" "$output";; *) cp "$FIXTURE/${ar
     env.SFLOW_VERSION = "0.8.0;echo bad";
     expect(run().status).not.toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+  // It runs four new executables (the fake curl, two unpacked binaries, the installed one). macOS
+  // checks each the first time, up to 4 s apiece on a busy machine; that is what is tested here.
+}, 30_000);

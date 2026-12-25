@@ -188,7 +188,7 @@ export function decide(run: Run, step: Step, d: Omit<Decision, "version" | "atte
 }
 
 // Set by agent CLIs in the shells they run commands in.
-const AGENT_ENV = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI", "PI_CODING_AGENT", "ANTIGRAVITY_AGENT"];
+const AGENT_ENV = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI", "PI_CODING_AGENT", "ANTIGRAVITY_AGENT", "AGENT_SESSION_ID"];
 export const inAgent = (env: NodeJS.ProcessEnv = process.env) => !!(env.SFLOW_TOKEN && env.SFLOW_STEP_ID) || AGENT_ENV.some(k => !!env[k]);
 export const cleanEnv = ["env", ...AGENT_ENV.flatMap(k => ["-u", k])];
 export const newCode = () => String(randomInt(1000, 10_000));

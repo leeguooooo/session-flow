@@ -44,3 +44,17 @@ test("Pi actor uses the full session id from the OCS Pi extension; agy is bound 
     expect(await new OcsTransport(join(dir, "missing")).whoami("agy", { runId: "cb12bdf2-b686", stepId: "double" })).toBe("agy-cb12bdf2-double");
   } finally { if (old === undefined) delete process.env.OCS_PI_SESSION_ID; else process.env.OCS_PI_SESSION_ID = old; rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("AGENT_HOST and AGENT_SESSION_ID stand in for the tool's own session variable, for that host only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-identity-")), bin = join(dir, "ocs");
+  const keys = ["CODEX_THREAD_ID", "OCS_PI_SESSION_ID", "AGENT_HOST", "AGENT_SESSION_ID"], old = keys.map(k => process.env[k]);
+  const thread = "11111111-2222-4333-8444-555555555555";
+  const says = (id: string) => { writeFileSync(bin, `#!/bin/sh\nprintf '{"id":"${id}"}\\n'\n`); chmodSync(bin, 0o700); };
+  try {
+    for (const k of keys) delete process.env[k];
+    Object.assign(process.env, { AGENT_HOST: "codex", AGENT_SESSION_ID: thread });
+    says("codex-11111111"); expect(await new OcsTransport(bin).whoami("codex")).toBe(`codex-${thread}`);
+    says("pi-11111111"); await expect(new OcsTransport(bin).whoami("pi")).rejects.toThrow("full Pi session identity");
+    process.env.AGENT_HOST = "pi"; expect(await new OcsTransport(bin).whoami("pi")).toBe(`pi-${thread}`);
+  } finally { keys.forEach((k, i) => { if (old[i] === undefined) delete process.env[k]; else process.env[k] = old[i]; }); rmSync(dir, { recursive: true, force: true }); }
+});

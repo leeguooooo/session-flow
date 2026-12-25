@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 export function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (["CLAUDECODE", "TMUX", "TMUX_PANE", "OCS_PI_SESSION_ID"].includes(key) || /^(CLAUDE_CODE_|CODEX_THREAD|CODEX_SESSION|HERMES_SESSION|PI_SESSION|OCS_NAME|SFLOW_|REX_)/.test(key)) delete env[key];
+    if (["CLAUDECODE", "TMUX", "TMUX_PANE", "OCS_PI_SESSION_ID"].includes(key) || /^(CLAUDE_CODE_|CODEX_THREAD|CODEX_SESSION|HERMES_SESSION|PI_SESSION|AGENT_SESSION_ID$|AGENT_HOST$|OCS_NAME|SFLOW_|REX_)/.test(key)) delete env[key];
   }
   // REX_BLOCK names the terminal tab sflow was started from: a worker that inherited it would act on
   // (and rename) the user's own Rex session.

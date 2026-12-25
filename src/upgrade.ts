@@ -166,7 +166,7 @@ function writeCache(env: NodeJS.ProcessEnv, now: number, latest: string | null) 
 // Workers run `task`/`report` inside their own turns; keep their output to the protocol.
 const QUIET = ["upgrade", "version", "--version", "help", "--help", "task", "report"];
 export function noticeDisabled(env: NodeJS.ProcessEnv, cmd: string | undefined): boolean {
-  return Boolean(env.CI || env.SFLOW_NO_UPDATE_CHECK || env.USE_NO_UPDATE_CHECK) || !cmd || cmd.startsWith("_") || QUIET.includes(cmd);
+  return Boolean(env.CI || env.SFLOW_NO_UPDATE_CHECK || env.USE_NO_UPDATE_CHECK || env.USE_NO_AUTOUPDATE) || !cmd || cmd.startsWith("_") || QUIET.includes(cmd);
 }
 
 // Prints from the cache only; a stale cache sends a detached check, so no command waits on the network.

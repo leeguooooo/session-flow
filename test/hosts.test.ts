@@ -34,7 +34,8 @@ function host(name: string, extra: Partial<HostConfig> = {}): HostConfig {
   // Placement checks the agent CLI exists on the host; tests must not depend on this machine's.
   mkdirSync(join(home, "tools"), { recursive: true });
   for (const t of ["codex", "tmux", "ocs"]) { writeFileSync(join(home, "tools", t), "#!/bin/sh\nexit 0\n"); chmodSync(join(home, "tools", t), 0o755); }
-  return parseHost(name, { ssh: `loop-${name}`, bin, slots: 2, maxLoad: 16, minFreeGB: 0, ...extra });
+  // The machine's real load must not decide a test; 16 per core is the most a user may configure.
+  return { ...parseHost(name, { ssh: `loop-${name}`, bin, slots: 2, minFreeGB: 0, ...extra }), maxLoad: extra.maxLoad ?? 1_000_000 };
 }
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "sf-hosts-")); dirs.push(base);
@@ -924,7 +925,7 @@ test("input none rejects snapshot receipts and older remote protocols", async ()
 test("doctor checks a remote command on its host without executing it or asking for an AI login", async () => {
   const { doctor } = await import("../src/doctor");
   const { saveHosts } = await import("../src/hosts");
-  saveHosts({ mini: host("mini") });
+  saveHosts({ mini: host("mini", { maxLoad: 16 }) });
   const tmux = join(base, "tmux-version"), ocs = join(base, "ocs-version");
   for (const [p, out] of [[tmux, "tmux 3.5"], [ocs, "ocs 0.8.3"]]) { writeFileSync(p, `#!/bin/sh\necho '${out}'\n`); chmodSync(p, 0o700); }
   const workflow = parseWorkflow({ version: 1, name: "doctor-command", steps: [
@@ -1000,7 +1001,7 @@ test("a record-5 workflow sends only a record-4 native-agent mirror to a legacy 
 
 test("doctor defers command lookup on an older protocol-3 host instead of rejecting its executable", async () => {
   const { doctor } = await import("../src/doctor"), { saveHosts } = await import("../src/hosts");
-  saveHosts({ mini: host("mini") });
+  saveHosts({ mini: host("mini", { maxLoad: 16 }) });
   const tmux = join(base, "tmux-version"), ocs = join(base, "ocs-version");
   for (const [p, out] of [[tmux, "tmux 3.5"], [ocs, "ocs 0.8.3"]]) { writeFileSync(p, `#!/bin/sh\necho '${out}'\n`); chmodSync(p, 0o700); }
   const workflow = parseWorkflow({ version: 1, name: "old-host", steps: [{ id: "probe", agent: "command", host: "mini", cwd: project, command: ["sh", "-c", "true"] }] }, base);

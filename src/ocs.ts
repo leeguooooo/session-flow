@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { command } from "./process";
 import type { Agent, Message, Transport } from "./types";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Host-neutral spelling of a session id, for hosts that set it instead of the tool's own variable.
+const agentSession = (host: Agent) => process.env.AGENT_HOST?.trim().toLowerCase() === host ? process.env.AGENT_SESSION_ID : undefined;
 export class OcsTransport implements Transport {
   constructor(readonly binary = process.env.SFLOW_OCS_BIN ?? "ocs") {}
   async read(channel: string, as: string): Promise<Message[]> {
@@ -30,7 +32,7 @@ export class OcsTransport implements Transport {
     if (id.startsWith("codex-")) {
       // Codex supplies this full id to tool commands. Roster discovery is
       // bounded and may omit a busy worker on machines with many sessions.
-      const threadId = identity.threadId ?? process.env.CODEX_THREAD_ID;
+      const threadId = identity.threadId ?? process.env.CODEX_THREAD_ID ?? agentSession("codex");
       // The short id is the start of the thread id, or since OCS 0.9.26 the start of its SHA-256.
       const short = id.slice(6);
       if (typeof threadId !== "string" || !UUID.test(threadId) || (!threadId.startsWith(short) && !createHash("sha256").update(threadId).digest("hex").startsWith(short)))
@@ -39,7 +41,7 @@ export class OcsTransport implements Transport {
     }
     if (id.startsWith("pi-")) {
       // The OCS Pi extension exports the full session id to tool commands.
-      const sessionId = process.env.OCS_PI_SESSION_ID?.toLowerCase();
+      const sessionId = (process.env.OCS_PI_SESSION_ID ?? agentSession("pi"))?.toLowerCase();
       if (!sessionId || !UUID.test(sessionId) || !sessionId.startsWith(id.slice(3))) throw new Error("full Pi session identity unavailable; run `ocs doctor --fix` to install the OCS Pi extension");
       return `pi-${sessionId}`;
     }

@@ -124,7 +124,7 @@ test("the page says in plain words what is approved and how; only the shown numb
   expect(zh).not.toContain("\x1b"); expect(approvalLines(run, loadContent(run, "approve"), "4821", "en").join("\n")).toContain("To approve: type 4821");
   expect(parseAnswer(" 4821 ", "4821")).toEqual({ status: "done" }); expect(parseAnswer("n 先别发", "4821")).toEqual({ status: "failed", reason: "先别发" }); expect(parseAnswer("N", "4821")).toEqual({ status: "failed", reason: "" });
   for (const line of ["y", "yes", "4822", "48210", "", "next"]) expect(parseAnswer(line, "4821")).toBeNull();
-  expect(inAgent({ CLAUDECODE: "1" })).toBe(true); expect(inAgent({ SFLOW_TOKEN: "t", SFLOW_STEP_ID: "a" })).toBe(true); expect(inAgent({ TERM: "xterm" })).toBe(false);
+  expect(inAgent({ CLAUDECODE: "1" })).toBe(true); expect(inAgent({ SFLOW_TOKEN: "t", SFLOW_STEP_ID: "a" })).toBe(true); expect(inAgent({ AGENT_SESSION_ID: "s-1" })).toBe(true); expect(inAgent({ TERM: "xterm" })).toBe(false);
 });
 test("a person step waits for its owner; an agent may record the answer only with its source", async () => {
   const { run, home } = setup([{ id: "ask", agent: "person", owner: "Ann Example", prompt: "Rotate the test key" }, { id: "use", dependsOn: ["ask"] }]), rt = new Runtime(), ch = new Channel(); await tick(run, rt, ch);

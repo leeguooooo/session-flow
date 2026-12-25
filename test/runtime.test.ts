@@ -35,9 +35,9 @@ test("Claude keeps its approvals unless the user's environment turns them off, a
   } finally { if (old === undefined) delete process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS; else process.env.SFLOW_CLAUDE_SKIP_PERMISSIONS = old; }
 });
 test("inherited runtime identity is removed without discarding auth/config", () => {
-  const keys = { TMUX: "existing", TMUX_PANE: "%1", CLAUDECODE: "1", CODEX_THREAD_ID: "parent", SFLOW_TOKEN: "parent", CODEX_HOME: "/config", REX_BLOCK: "block:parent", REX_SERVER: "unix:///rex.sock" };
+  const keys = { TMUX: "existing", TMUX_PANE: "%1", CLAUDECODE: "1", CODEX_THREAD_ID: "parent", AGENT_SESSION_ID: "parent", AGENT_HOST: "parent", SFLOW_TOKEN: "parent", CODEX_HOME: "/config", REX_BLOCK: "block:parent", REX_SERVER: "unix:///rex.sock" };
   const original = Object.fromEntries(Object.keys(keys).map(k => [k, process.env[k]])); Object.assign(process.env, keys);
-  try { const e = cleanEnv(); expect(e.TMUX).toBeUndefined(); expect(e.CODEX_THREAD_ID).toBeUndefined(); expect(e.SFLOW_TOKEN).toBeUndefined(); expect(e.REX_BLOCK).toBeUndefined(); expect(e.REX_SERVER).toBeUndefined(); expect(e.CODEX_HOME).toBe("/config"); }
+  try { const e = cleanEnv(); expect(e.TMUX).toBeUndefined(); expect(e.CODEX_THREAD_ID).toBeUndefined(); expect(e.AGENT_SESSION_ID).toBeUndefined(); expect(e.AGENT_HOST).toBeUndefined(); expect(e.SFLOW_TOKEN).toBeUndefined(); expect(e.REX_BLOCK).toBeUndefined(); expect(e.REX_SERVER).toBeUndefined(); expect(e.CODEX_HOME).toBe("/config"); }
   finally { for (const k of Object.keys(keys)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
 });
 tmuxTest("real tmux sessions forward model safely and isolate per-worker context", async () => {

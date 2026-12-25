@@ -41,7 +41,9 @@ jobs:
           hash -r; ! command -v tmux
       - run: bun install --frozen-lockfile
       - run: bun test
+        timeout-minutes: 20 # about 5 normally
       - run: bun run check
+      - run: sh scripts/test-release-assets.sh
       - run: bun run build
       - run: ./dist/sflow version
       - name: Install tmux
@@ -58,3 +60,4 @@ jobs:
           fi
       - name: Test real tmux
         run: bun run test:tmux
+        timeout-minutes: 20

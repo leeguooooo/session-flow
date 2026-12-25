@@ -145,6 +145,34 @@ from an agent it needs a source, and the result says who recorded it.
 Runs with such a step use record version 7. The host protocol is unchanged: these steps never
 leave the driving machine. Templates and presets cannot contain them.
 
+## Changing the steps of a run
+
+`sflow add` and `sflow drop` (`changes.ts`) never write the run record beside a live driver. The
+command puts a request into `<run>/.changes/` (outside the workers' sandbox write roots). Whoever
+holds the driver lock takes it: the driver at the start of a look, or the command itself when the
+lock is free. A request changes hands by a rename, to `.taken` or, when the command gives up, to
+`.withdrawn`, so exactly one side gets it. Its id goes into the record in the same write as the
+steps; a crash on either side of that write neither loses nor repeats it. A driver does not end the
+run while a request is waiting.
+
+The request is checked against the run as it is at that moment, over the whole graph
+(`checkSteps`), and refused whole. Existing steps are never edited, so they cannot depend on new
+ones and no cycle can form. Only a step without any trace of a start can be dropped, and only
+together with its dependents. `changes` in the record lists what was added and keeps dropped steps
+whole. Continuing a worktree or session that already works on another machine is not supported, nor is
+a session that is already closed. Hosts a new step names are frozen then; those frozen at the start keep their settings.
+
+Approvals. `next` on the page also lists added steps that follow only indirectly. A change that
+alters it asks again; `settle` compares too, so a decision about the old page never counts. A step
+behind decided approvals only is refused. When files are compared before a step starts, a directory
+written by a step added after the decision is compared again, although changes by the approved
+steps themselves are not. An added command or write step with no approval before it runs, and is marked
+wherever it is shown; the marks on the page are outside the approved content, so they do not ask again.
+A command identical to one behind an approval, dropped ones included, is refused. That catches a
+copy, not a deliberate detour; the limits described for approvals apply here as well.
+
+A changed run uses record version 8.
+
 ## Permissions and resource ownership
 
 Every worker gets its own `TMPDIR`, `sflow-<run>-<step>` in the system temp

@@ -88,6 +88,8 @@ sflow runs [--cwd <dir>] [--json]    # recent runs, newest first, to find a run 
 sflow status <run-id>                # JSON; a waiting prompt appears on its step
 sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # record a person's answer
+sflow add <run-id> <steps.json>       # more steps for a run that is still going
+sflow drop <run-id> <step-id>... [--reason "…"]  # take out steps that never started
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -242,6 +244,29 @@ Approvals are taken only in a terminal, and sflow refuses inside a worker or an 
 A **person** step is recorded when the answer is in: `sflow mark <run-id> <step-id> done|failed --summary "…"`. An agent recording it for them must add `--source "where they said so"`, and the record shows that it did.
 
 Approvals exist only where a workflow file has them; no preset or template adds one. Runs with these steps need sflow 0.11.0 or later to read.
+
+## Change the steps of a run under way
+
+```sh
+sflow add <run-id> more.json                      # {"steps": [ … ]}, written as in a workflow file
+sflow drop <run-id> docs announce --reason "not this week"
+```
+
+Steps already in the run keep their definition, their dependencies and their results. A new step may depend on any of them, finished or not, and on other new ones. If it works in the directory of an earlier write step, it must come after every step that already uses that directory.
+
+`drop` takes only steps that never started. If others depend on them, name those in the same command. The name of a dropped step cannot be used again in that run.
+
+Both take effect whole or not at all. The driver picks the change up at its next look, and the command waits for that. If the driver does not take it within a minute, the command takes the request back and nothing changes. When nothing drives the run, the change is recorded at once; `sflow resume <run-id>` goes on with it. Workers cannot use either command.
+
+With approvals in the run:
+
+- A new step after an approval that is still open shows on its page. If the page was already up, you are asked again with the new content.
+- After an approval that was already decided, a new step needs another approval before it, which can be in the same file.
+- A new step that runs a command or changes files with no approval before it does run. `add`, `status`, `board` and the pages of open approvals say that no approval covers it. A copy of a command that waits for an approval is refused.
+
+Put whatever cannot be undone behind an approval. sflow cannot tell from a step whether it matters.
+
+A changed run needs sflow 0.12.0 or later to read. A step sent to `"host": "any"` may also use a machine that a later step brought in.
 
 ## Other machines
 

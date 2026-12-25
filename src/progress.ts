@@ -112,6 +112,7 @@ export class Progress {
     try {
       for (const step of this.run.workflow.steps) {
         const s = this.run.steps[step.id], before = this.status.get(step.id);
+        if (!s) continue; // dropped while this look was waiting
         if (s.status === "waiting") { this.status.set(step.id, s.status); this.showWaiting(step); continue; }
         this.waiting.delete(step.id); this.approvals.delete(step.id);
         if (s.status !== before) {

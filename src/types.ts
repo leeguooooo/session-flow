@@ -128,8 +128,16 @@ export interface RunOrigin {
   template: string; scope: "project" | "global" | "builtin"; path: string; sha256: string;
   params: Record<string, Scalar>; roles: Record<string, { agent: Agent; model?: string; instructions?: string; sources: Record<string, string> }>;
 }
+// One `sflow add` or `sflow drop` that took effect (changes.ts), newest last.
+export interface RunChange {
+  id: string; at: number;
+  added?: string[];
+  // Kept whole: the names stay taken, and gated says that an approval came before the step.
+  dropped?: { step: Step; gated?: true }[];
+  reason?: string;
+}
 export interface Run {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   origin?: RunOrigin;
   id: string;
   channel: string;
@@ -141,6 +149,8 @@ export interface Run {
   steps: Record<string, StepState>;
   // Hosts the workflow names, frozen at creation (record version 4).
   hosts?: Record<string, HostConfig>;
+  // Steps added or dropped after the start (record version 8).
+  changes?: RunChange[];
   // Set on a host's mirror of a run driven from another machine.
   mirror?: { driver: string };
 }

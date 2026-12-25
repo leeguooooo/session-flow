@@ -84,6 +84,7 @@ sflow answer <run-id> <step-id> <prompt-id> <n>
 sflow mark <run-id> <step-id> done|failed --summary "…" --source "…"  # 登记同事的答复
 sflow add <run-id> <steps.json>       # 给没跑完的流程加步骤
 sflow drop <run-id> <step-id>... [--reason "…"]  # 去掉还没开始的步骤
+sflow first <run-id> <step-id>...     # 让这几步排到其他等着的步骤前面
 sflow review <run-id> [--json]
 sflow result <run-id> <step-id>
 sflow logs <run-id> <step-id>
@@ -219,13 +220,16 @@ sflow retry <run-id> <step-id> --note "这次改了什么"
 ```sh
 sflow add <run-id> more.json                      # 文件是 {"steps": [ … ]}，写法和流程文件一样
 sflow drop <run-id> docs announce --reason "这周不做了"
+sflow first <run-id> hotfix                      # 下一个空位先给它
 ```
 
 已有步骤的内容、依赖和结果都不会变。新步骤可以依赖任何已有步骤，做没做完都行，也可以依赖同一份文件里的其他新步骤。要在前面某个写步骤的目录里工作，就得排在所有已经用到这个目录的步骤后面。
 
 `drop` 只能去掉从没开始过的步骤。有别的步骤依赖它，就在同一条命令里一起写上。去掉的步骤名在这次运行里不能再用。
 
-一次改动要么全部生效，要么完全不生效。正在推进流程的进程下一次检查时会取走改动，命令会等到有结果才返回。一分钟内没被取走，命令就撤回请求，什么都不改。没有进程在推进时，改动会直接记下来，再用 `sflow resume <run-id>` 接着跑。worker 不能用这两条命令。
+`first` 只改等着的步骤谁先拿到空位，按你写的顺序来。它还在等的前置步骤会一起提前。正在跑的步骤不会被打断，依赖和审批照旧，已经在问的审批也不会重新问。要改一个步骤的依赖，就去掉它，换个名字再加。
+
+一次改动要么全部生效，要么完全不生效。正在推进流程的进程下一次检查时会取走改动，命令会等到有结果才返回。一分钟内没被取走，命令就撤回请求，什么都不改。没有进程在推进时，改动会直接记下来，再用 `sflow resume <run-id>` 接着跑。worker 不能用这几条命令。
 
 流程里有审批时：
 

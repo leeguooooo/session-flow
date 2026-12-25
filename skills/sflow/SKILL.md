@@ -194,13 +194,14 @@ With `--progress json`, a `waiting` event says who is waited for (`for`: `user` 
   - `--beyond-limit`: only when the user has seen why each attempt failed and asked for one more. Never add it on your own; one yes covers one attempt.
 - Agent steps on other machines, and commands with an unknown outcome, cannot be retried; start a new run.
 
-## Add or drop steps while it runs
+## Add, drop or reorder steps while it runs
 
 When new work turns up for a run that is still going, add it there instead of keeping the order in your head:
 
 ```sh
 sflow add <run-id> more.json                       # {"steps": [...]} only, same fields as a workflow file
 sflow drop <run-id> <step-id>... --reason "why"    # only steps that never started; name their dependents too
+sflow first <run-id> <step-id>...                 # these get the next free slots; what they wait for comes along
 ```
 
 - New steps may depend on any step of the run. Existing steps never change; to change one that has not started, drop it and add it under a new name.

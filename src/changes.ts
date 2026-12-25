@@ -1,5 +1,5 @@
-// `sflow add` and `sflow drop`: more steps for a run that is already going, and fewer of those that
-// have not begun.
+// `sflow add`, `sflow drop` and `sflow first`: more steps for a run that is already going, fewer of
+// those that have not begun, and which of them to start first.
 //
 // Only the holder of the driver lock writes the run record. The command leaves a request in the run
 // directory; the driver takes it at the start of its next look, or the command itself when nothing
@@ -15,16 +15,16 @@ import { nudge } from "./pace";
 import { atomicWrite, loadRun, lockRun, saveRun } from "./store";
 import { isNative, type HostConfig, type Run, type RunChange, type Step, type StepState } from "./types";
 
-export interface Change { add?: { steps: Step[]; hosts?: Record<string, HostConfig> }; drop?: { steps: string[]; reason?: string } }
+export interface Change { add?: { steps: Step[]; hosts?: Record<string, HostConfig> }; drop?: { steps: string[]; reason?: string }; first?: { steps: string[] } }
 
 // ---- what a change may do ----
-interface Next { steps: Step[]; states: Record<string, StepState>; hosts?: Record<string, HostConfig>; change: Omit<RunChange, "id" | "at"> }
+interface Next { steps: Step[]; states: Record<string, StepState>; hosts?: Record<string, HostConfig>; first?: string[]; change: Omit<RunChange, "id" | "at"> }
 // Throws the reason when the run, as it is now, cannot take the change. Changes nothing.
 export function planChange(run: Run, change: Change): Next {
   if (run.version === 1 || run.mirror) throw new Error("this run's steps cannot be changed here");
   if (run.status === "cancelled" || existsSync(join(run.dir, "cancel.request"))) throw new Error("this run was stopped; start a new run");
   if (run.status === "done") throw new Error("this run has finished; start a new run");
-  return change.add ? planAdd(run, change.add) : planDrop(run, change.drop!);
+  return change.add ? planAdd(run, change.add) : change.first ? planFirst(run, change.first) : planDrop(run, change.drop!);
 }
 function planAdd(run: Run, { steps: added, hosts }: NonNullable<Change["add"]>): Next {
   const removed = (run.changes ?? []).flatMap(c => c.dropped ?? []), ids = new Set(added.map(s => s.id));
@@ -81,6 +81,26 @@ function planDrop(run: Run, { steps: ids, reason }: NonNullable<Change["drop"]>)
   return { steps, states: Object.fromEntries(Object.entries(run.steps).filter(([id]) => !gone.has(id))),
     change: { dropped: run.workflow.steps.filter(s => gone.has(s.id)).map(step => ({ step, ...(behindApproval(run, step.id) ? { gated: true as const } : {}) })), ...(reason ? { reason } : {}) } };
 }
+// Only the order in which ready steps get a free slot. Dependencies and approvals hold as before, so
+// what a named step still waits for has to come forward with it.
+function planFirst(run: Run, { steps: ids }: NonNullable<Change["first"]>): Next {
+  const order: string[] = [], waits = (id: string) => ["pending", "blocked"].includes(run.steps[id].status) && run.steps[id].startedAt === undefined;
+  const bring = (id: string) => {
+    if (order.includes(id) || !waits(id)) return;
+    run.workflow.steps.find(s => s.id === id)!.dependsOn.forEach(bring); order.push(id);
+  };
+  for (const id of ids) {
+    if (!run.steps[id]) throw new Error(`no step ${id}; this run has ${run.workflow.steps.map(x => x.id).join(", ")}`);
+    if (!waits(id)) throw new Error(`${id} is ${run.steps[id].status}; only a step that has not started can be moved forward`);
+    bring(id);
+  }
+  return { steps: run.workflow.steps, states: run.steps, first: [...order, ...(run.first ?? []).filter(id => !order.includes(id))], change: { first: order } };
+}
+// The order in which the driver offers free slots.
+export function startOrder(run: Run): Step[] {
+  const first = (run.first ?? []).flatMap(id => run.workflow.steps.find(s => s.id === id) ?? []);
+  return [...first, ...run.workflow.steps.filter(s => !first.includes(s))];
+}
 
 // ---- requests ----
 // <id>.json is waiting. Renaming it is how it changes hands: to .taken by the holder of the driver
@@ -117,6 +137,7 @@ export async function takeChanges(run: Run): Promise<void> {
       try { next = planChange(run, JSON.parse(readFileSync(path(run, id, "taken"), "utf8"))); }
       catch (e) { atomicWrite(path(run, id, "refused"), { error: (e as Error).message }); rmSync(path(run, id, "taken"), { force: true }); continue; }
       run.workflow = { ...run.workflow, steps: next.steps }; run.steps = next.states;
+      if (next.first) run.first = next.first;
       // What the run froze at its start stays as it was.
       if (next.hosts || next.steps.some(s => s.agent === "command")) run.hosts = { ...next.hosts, ...run.hosts };
       run.changes = [...(run.changes ?? []), { id, at: Date.now(), ...next.change }];

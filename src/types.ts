@@ -128,10 +128,11 @@ export interface RunOrigin {
   template: string; scope: "project" | "global" | "builtin"; path: string; sha256: string;
   params: Record<string, Scalar>; roles: Record<string, { agent: Agent; model?: string; instructions?: string; sources: Record<string, string> }>;
 }
-// One `sflow add` or `sflow drop` that took effect (changes.ts), newest last.
+// One `sflow add`, `drop` or `first` that took effect (changes.ts), newest last.
 export interface RunChange {
   id: string; at: number;
   added?: string[];
+  first?: string[];
   // Kept whole: the names stay taken, and gated says that an approval came before the step.
   dropped?: { step: Step; gated?: true }[];
   reason?: string;
@@ -151,6 +152,8 @@ export interface Run {
   hosts?: Record<string, HostConfig>;
   // Steps added or dropped after the start (record version 8).
   changes?: RunChange[];
+  // Steps to start before the others when a slot is free, most wanted first (`sflow first`).
+  first?: string[];
   // Set on a host's mirror of a run driven from another machine.
   mirror?: { driver: string };
 }

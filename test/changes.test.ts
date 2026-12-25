@@ -83,6 +83,21 @@ test("only steps that never started can be dropped, together with whatever needs
   expect(() => planChange(run, add({ id: "b" }))).toThrow("was dropped from this run");
   const all = setup([{ id: "a" }]); expect(() => planChange(all.run, drop("a"))).toThrow("at least one step");
 }, 30_000);
+test("steps moved forward get the free slots first, with what they wait for; dependencies and approvals hold", async () => {
+  const { run, rt, ch, add } = setup([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }, { id: "e", dependsOn: ["d"] }], 1);
+  const first = (...steps: string[]): Change => ({ first: { steps } }); await tick(run, rt, ch); expect(rt.started).toEqual(["a"]);
+  expect(() => planChange(run, first("a"))).toThrow("a is starting; only a step that has not started"); expect(() => planChange(run, first("nope"))).toThrow("no step nope");
+  leaveRequest(run, first("c")); await tick(run, rt, ch); leaveRequest(run, first("e")); await tick(run, rt, ch);
+  expect(run.first).toEqual(["d", "e", "c"]); expect(run.workflow.steps.map(s => s.id)).toEqual(["a", "b", "c", "d", "e"]);
+  // Kept in the record, and a dropped step leaves no gap.
+  const again = loadRun(run.id); for (const id of ["a", "d", "e", "c", "b"]) { ch.done(again, id); await tick(again, rt, ch); }
+  expect(rt.started).toEqual(["a", "d", "e", "c", "b"]); expect(again.status).toBe("done");
+  const gated = setup([impl, ok, { id: "note", dependsOn: ["ok"] }, { id: "other", dependsOn: ["ok"] }], 1); await tick(gated.run, gated.rt, gated.ch); gated.ch.done(gated.run, "impl"); await tick(gated.run, gated.rt, gated.ch);
+  const sha = gated.run.steps.ok.approval!.sha256; leaveRequest(gated.run, first("other")); await tick(gated.run, gated.rt, gated.ch);
+  // The open question is the same question, and nothing went past it.
+  expect(gated.run.steps.ok).toMatchObject({ status: "waiting", approval: { sha256: sha } }); expect(gated.rt.started).toEqual(["impl"]);
+  approve(gated.run, "ok"); await tick(gated.run, gated.rt, gated.ch); await tick(gated.run, gated.rt, gated.ch); expect(gated.rt.started).toEqual(["impl", "other"]);
+}, 30_000);
 test("an approval never covers a step its page did not show", async () => {
   const { run, rt, ch, add } = setup([impl, ok, { id: "note", dependsOn: ["ok"] }, { id: "later", dependsOn: ["note"] }]); await tick(run, rt, ch); ch.done(run, "impl"); await tick(run, rt, ch);
   const first = run.steps.ok.approval!.sha256; approve(run, "ok");
@@ -148,10 +163,11 @@ test("a live driver takes the request; one that never does leaves the run as it 
 test("the commands work without a driver, say what to do next, and refuse a worker", async () => {
   const { run, home, full } = setup([impl, ok, ship]); run.status = "blocked"; saveRun(run);
   const file = join(home, "more.json"), short = run.id.slice(0, 8); writeFileSync(file, JSON.stringify({ steps: full([{ id: "tests", agent: "command", command: ["true"], input: "none" }]) }));
-  for (const args of [["add", short, file], ["drop", short, "ship"]]) expect(cli(args, { SFLOW_TOKEN: "t", SFLOW_STEP_ID: "impl" }).stderr).toContain("a worker cannot add or drop");
+  for (const args of [["add", short, file], ["drop", short, "ship"], ["first", short, "ship"]]) expect(cli(args, { SFLOW_TOKEN: "t", SFLOW_STEP_ID: "impl" }).stderr).toContain("a worker cannot add or drop");
   // Stand-ins, so that the test needs neither tool: only their version is asked.
   const bin = join(home, "bin"); mkdirSync(bin); for (const t of ["tmux", "ocs"]) writeFileSync(join(bin, t), "#!/bin/sh\necho '99.0.0'\n", { mode: 0o755 });
   const r = cli(["add", short, file], { PATH: `${bin}:${process.env.PATH}` }); expect(r.stderr).toContain("tests: 没有经过审批"); expect(JSON.parse(r.stdout)).toMatchObject({ added: ["tests"], noApproval: { steps: ["tests"] }, next: expect.stringContaining("sflow resume") });
+  expect(JSON.parse(cli(["first", short, "tests"]).stdout)).toMatchObject({ first: ["tests"], next: expect.stringContaining("sflow resume") });
   expect(JSON.parse(cli(["drop", short, "ship", "ok", "--reason", "later"]).stdout).dropped).toEqual(["ship", "ok"]);
   const now = loadRun(run.id); expect(now.status).toBe("running"); expect(Object.keys(now.steps)).toEqual(["impl", "tests"]); expect(now.hosts).toEqual({}); expect(existsSync(join(run.dir, "driver.lock"))).toBe(false);
   writeFileSync(file, JSON.stringify({ version: 1, name: "x", steps: full([{ id: "n" }]) })); expect(cli(["add", short, file]).stderr).toContain("remove version, name");

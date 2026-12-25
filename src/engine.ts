@@ -8,7 +8,7 @@ import { resolveResult, resultFile } from "./results";
 import { nativeActor, validProof } from "./protocol";
 import { Pace } from "./pace";
 import { approvalStale, ask, settle } from "./human";
-import { pendingChanges, takeChanges } from "./changes";
+import { pendingChanges, startOrder, takeChanges } from "./changes";
 import { isHuman, isNative, type Agent } from "./types";
 import type { Run, SessionRuntime, Step, StepState, Transport, TaskEvent, Message, WorkerEvent } from "./types";
 
@@ -217,7 +217,7 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
       }
     }
   }
-  for (const step of run.workflow.steps) {
+  for (const step of startOrder(run)) {
     const s = run.steps[step.id];
     if (s.status !== "pending") continue;
     if (step.dependsOn.some(id => terminal.has(run.steps[id].status) && !finished(run.steps[id].status))) {

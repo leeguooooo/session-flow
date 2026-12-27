@@ -31,6 +31,14 @@ case "$url" in *.sha256) cp "$FIXTURE/checksum" "$output";; *) cp "$FIXTURE/${ar
     expect(run().status).not.toBe(0);
     expect(readFileSync(join(destination, "sflow"), "utf8")).toBe("old executable");
     pack("0.8.0");
+    const valid = readFileSync(checksum, "utf8");
+    const other = createHash("sha256").update("old executable").digest("hex") + "  " + join(destination, "sflow") + "\n";
+    for (const invalid of [other, valid + other, valid.replace(archive, "another.tar.gz"), ""]) {
+      writeFileSync(checksum, invalid);
+      expect(run().status).not.toBe(0);
+      expect(readFileSync(join(destination, "sflow"), "utf8")).toBe("old executable");
+    }
+    writeFileSync(checksum, valid);
     expect(run().status).toBe(0);
     expect(spawnSync(join(destination, "sflow"), ["version"], { encoding: "utf8" }).stdout.trim()).toBe("0.8.0");
     expect(readFileSync(join(root, "urls"), "utf8")).toContain("/releases/download/v0.8.0/");

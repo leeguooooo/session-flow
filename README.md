@@ -87,6 +87,8 @@ Started inside Rex or your own tmux, `sflow run`, `start` and `resume` also open
 - a finished step let later ones start;
 - the run ended.
 
+When several local runs ask the same question within 1.5 seconds, sflow groups prompt-only notifications for the same coordinator. The agent, prompt ID, question and options must all match. Check the affected steps on `sflow board`. Use `sflow answer --all <prompt-id> <n>` to preview matching local targets. The user must confirm the preview from their own terminal. No response is applied automatically.
+
 Accepted tasks, progress and finished steps that open nothing send no message. What is found in one look goes into one message, and each thing is told once, also across `resume`. If a message cannot be delivered, sflow prints a line, does not send it again, and the run goes on; `sflow board` always has the whole picture. An approval is still given only by the user, in its tab or their own terminal. `resume --wake none` ends the messages.
 
 A run ends when all its steps are done, and then takes no more steps. For work that goes on for days, put a `person` step such as `wrap-up` in it, owned by whoever decides that it is over: the run stays open for `sflow add` until that step is marked.
@@ -467,3 +469,8 @@ separately from step completion. Cancellation and final completion close owned
 sessions and retain artifacts.
 
 Use `sflow answer --all <prompt-id> <n>` to preview matching local prompts. Inspect every directory, question and option, then run the printed confirmation in your own terminal. A changed preview requires another look. This never answers future prompts. On macOS, a Codex startup timeout may point to a Keychain window. Check the desktop before resuming.
+
+
+### Optional Codex startup check
+
+Only when requested, `sflow doctor --launch codex` sends a short model request using your Codex configuration. This may incur charges and start configured MCP servers or show a Keychain dialog. It runs in a temporary directory with a read-only sandbox and ephemeral session. The check waits up to 60 seconds for the expected reply and discards the output. A timeout alone cannot identify which service blocked startup. Ordinary `sflow doctor` makes no model request.

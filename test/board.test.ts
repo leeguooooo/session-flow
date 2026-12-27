@@ -62,3 +62,12 @@ test("the board lists open runs, counts forgotten and unreadable ones, and chang
   expect(cli("--nope").status).toBe(1); expect(readFileSync(join(a.dir, "run.json"), "utf8")).toBe(before);
   rmSync(process.env.SFLOW_HOME!, { recursive: true, force: true }); expect(renderBoard(await openBoard(look()), "zh")).toEqual(["没有进行中的流程。"]);
 }, 60_000);
+
+test("the board groups matching questions across workflows", async () => {
+  const root = home();
+  const runs = await Promise.all(["first", "second"].map(name =>
+    boardRun(make(root, name, [{ id: "task" }], { task: { status: "running", startedAt: ago(1) } }), true, look(["task"]))));
+  const board = { runs, older: 0, unreadable: [] };
+  expect(renderBoard(board, "en", NOW)).toContain("2 steps are waiting on the same question (p1)");
+  expect(renderBoard(board, "zh", NOW)).toContain("2 个步骤在等同一问题（p1）");
+});

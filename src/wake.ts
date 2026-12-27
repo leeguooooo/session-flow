@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { attemptOf } from "./attempts";
 import { DEPENDENCY_BLOCKED } from "./engine";
 import { command } from "./process";
+import { collectRuns, promptKey } from "./prompt-group";
 import type { Menu } from "./prompt";
 import { atomicWrite } from "./store";
 import { isHuman, isNative, type Run, type Step } from "./types";
@@ -35,7 +36,7 @@ export async function wakeAddress(value: string, ocs: string): Promise<string> {
 }
 
 interface Looks { waitingOnPrompt?(run: Run, id: string): Promise<Menu | null> }
-interface Item { key: string; urgent: boolean; text: string; opened?: { after: string; step: string } }
+interface Item { prompt?: { key: string; id: string }; key: string; urgent: boolean; text: string; opened?: { after: string; step: string } }
 export class Waker {
   private path: string;
   private told: Set<string>;
@@ -68,7 +69,7 @@ export class Waker {
         if (!menu) { this.prompts.delete(id); }
         else if (seen?.id !== menu.id) this.prompts.set(id, { id: menu.id, at: this.now() });
         if (menu && this.now() - this.prompts.get(id)!.at >= PROMPT_MS)
-          found.push({ key: `prompt:${id}:${n}:${menu.id}`, urgent: true, text: `${id} stopped at a question: ${say(menu.question.filter(Boolean).slice(-4).join(" "))} Options: ${menu.options.map((o, i) => `${i + 1}) ${plain(o, 100)}`).join("; ")}. The user chooses; then: sflow answer ${short} ${id} ${menu.id} <n>` });
+          found.push({ prompt: { key: promptKey(step.agent, menu), id: menu.id }, key: `prompt:${id}:${n}:${menu.id}`, urgent: true, text: `${id} stopped at a question: ${say(menu.question.filter(Boolean).slice(-4).join(" "))} Options: ${menu.options.map((o, i) => `${i + 1}) ${plain(o, 100)}`).join("; ")}. The user chooses; then: sflow answer ${short} ${id} ${menu.id} <n>` });
       }
       if (this.opened(step)) found.push({ key: this.openedKey(step), urgent: false, text: "", opened: { after: step.dependsOn.join(", "), step: id } });
     }
@@ -92,16 +93,32 @@ export class Waker {
     let kept = lines.length;
     const text = () => [head, ...lines.slice(0, kept).map(l => `- ${l}`), ...(kept < lines.length ? [`- and ${lines.length - kept} more`] : []), tail].join("\n");
     while (kept > 1 && Buffer.byteLength(text()) > MAX_BYTES) kept--;
+    const group = news[0].prompt;
+    if (group && news.every(i => i.prompt?.key === group.key)) {
+      // Collect in the background. Unrelated decisions keep their usual delivery.
+      const batch = collectRuns(this.run.dir, this.run.wake, group.key).catch(() => [this.run.id]);
+      this.send(this.run.wake, text(), "--as-decision", { batch, id: group.id });
+      return;
+    }
     this.send(this.run.wake, text(), news.some(i => i.urgent) ? "--as-decision" : "--as-result");
   }
   driverStopped() {
     if (!this.run.wake || this.run.status !== "running") return;
     this.send(this.run.wake, `Session Flow driver stopped unexpectedly. Check sflow board ${this.run.id} and resume with: sflow resume ${this.run.id}`, "--as-decision");
   }
-  private send(to: string, body: string, level: string) {
+  private send(to: string, body: string, level: string, group?: { batch: Promise<string[] | null>; id: string }) {
     // Not awaited: a slow answer from OCS must not hold up the run. In order, and never twice.
     this.sending = this.sending.then(async () => {
       try {
+        if (group) {
+          const runs = await group.batch;
+          if (!runs) return;
+          if (runs.length > 1) {
+            const list = runs.slice(0, 12).map(r => r.slice(0, 8)).join(", ") + (runs.length > 12 ? "…" : "");
+            const summary = `Same question in ${runs.length} runs (${list}). The user chooses. Preview matching prompts with sflow answer --all ${group.id} <n>. Check each target before confirming.`;
+            body = Buffer.byteLength(body + "\n" + summary) <= MAX_BYTES ? body + "\n" + summary : summary;
+          }
+        }
         const r = await command([this.ocs, "dm", to, body, "--as", `sflow-${this.run.id}`, level], { timeoutMs: 60_000 });
         if (r.code) this.warn(`could not wake ${to}: ${(r.stderr.trim() || r.stdout.trim()).split("\n")[0].slice(0, 200)}; see sflow board`);
       } catch (e) { this.warn(`could not wake ${to}: ${(e as Error).message}; see sflow board`); }

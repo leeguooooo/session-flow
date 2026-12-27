@@ -7,6 +7,7 @@ import { attemptOf } from "./attempts";
 import { DEPENDENCY_BLOCKED } from "./engine";
 import { unapproved, unapprovedNote } from "./human";
 import { stepLabel, type Lang } from "./lang";
+import { promptKey } from "./prompt-group";
 import type { Menu } from "./prompt";
 import { filterRuns, listRuns } from "./runs";
 import { loadRun } from "./store";
@@ -98,6 +99,17 @@ export function renderBoard(board: Board, lang: Lang, now = Date.now()): string[
   else {
     const parts = (["you", "stuck", "working", "waiting"] as Group[]).filter(count).map(g => zh ? `${TITLE[g][0]} ${count(g)} 步` : `${count(g)} ${TITLE[g][1]}`);
     lines.push(say(`${board.runs.length} 个流程`, `${board.runs.length} run${board.runs.length > 1 ? "s" : ""}`) + (parts.length ? say("：", ": ") + parts.join(say("，", ", ")) : ""));
+  }
+  const repeated = new Map<string, { id: string; count: number }>();
+  for (const s of all) {
+    if (s.waitingFor?.kind !== "user") continue;
+    const menu = s.waitingFor.prompt, key = promptKey(s.agent, menu);
+    const entry = repeated.get(key) ?? { id: menu.id, count: 0 };
+    entry.count++;
+    repeated.set(key, entry);
+  }
+  for (const { id, count } of repeated.values()) {
+    if (count > 1) lines.push(say(`${count} 个步骤在等同一问题（${id}）`, `${count} steps are waiting on the same question (${id})`));
   }
   for (const run of board.runs) {
     const done = run.steps.filter(s => s.state === "done");

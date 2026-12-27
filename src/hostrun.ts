@@ -369,6 +369,9 @@ export class HostRouter implements SessionRuntime {
     if (this.adopted(run, id)) return null;
     try { return parseMenu(await this.look(run, id) ?? ""); } catch { return null; }
   }
+  async waitingOnKeychain(run: Run, id: string) {
+    return !this.remoteStep(run, id) && !this.adopted(run, id) && this.local.waitingOnKeychain(run, id);
+  }
   async diagnose(run: Run, id: string) {
     try { return diagnoseScreen(await this.screen(run, id)); } catch { return null; }
   }

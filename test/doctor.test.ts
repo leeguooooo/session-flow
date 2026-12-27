@@ -71,3 +71,15 @@ test("opt-in launch checks the reply and discards diagnostics and workspace", as
   expect(JSON.stringify(result)).not.toContain("private");
   expect((await checkCodexLaunch(script("slow", "sleep 15"), 100)).detail).toContain("no reply");
 }, 15000);
+
+test("doctor launches with the same MCP exclusions as workers", async () => {
+  const old = process.env.SFLOW_CODEX_DISABLE_MCP;
+  try {
+    process.env.SFLOW_CODEX_DISABLE_MCP = "example";
+    const fake = script("launch-config", 'test "$8 $9" = "-c mcp_servers.example.enabled=false" || exit 1\necho OK > "$7"');
+    expect((await checkCodexLaunch(fake)).level).toBe("ok");
+  } finally {
+    if (old === undefined) delete process.env.SFLOW_CODEX_DISABLE_MCP;
+    else process.env.SFLOW_CODEX_DISABLE_MCP = old;
+  }
+}, 15000);

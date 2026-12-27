@@ -349,3 +349,41 @@ test("a missing retained worker is not recreated; cancellation closes retained a
   writeFileSync(join(r2.dir, "cancel.request"), "cancel"); await tick(r2, rt2, tr2);
   expect(rt2.live.size).toBe(0); expect(r2.status).toBe("cancelled"); expect(r2.steps.impl.lifecycle).toBe("closed");
 });
+
+test("a possible Keychain wait restarts readiness without resending and stays bounded", async () => {
+  const rt = new (class extends FakeRuntime { waiting = true; async waitingOnKeychain() { return this.waiting; } })();
+  const run = setup([{ id: "a", readyTimeoutSeconds: 5, timeoutSeconds: 60 }]), tr = new FakeTransport();
+  await tick(run, rt, tr);
+  const a = run.steps.a;
+  a.startedAt = Date.now() - 9000;
+  await tick(run, rt, tr);
+  expect(a.possibleKeychainSince).toBeDefined();
+  expect(a.status).toBe("starting");
+  rt.waiting = false;
+  a.promptAt = Date.now() - 7000;
+  await tick(run, rt, tr);
+  expect(a.possibleKeychainSince).toBeUndefined();
+  expect(a.status).toBe("starting");
+  a.promptAt = Date.now() - 6000;
+  await tick(run, rt, tr);
+  expect(a.status).toBe("blocked");
+  expect(rt.created).toEqual(["a"]);
+  expect(tr.rows).toHaveLength(1);
+  const stuck = setup([{ id: "b", readyTimeoutSeconds: 5, timeoutSeconds: 60 }]);
+  rt.waiting = true;
+  const tr2 = new FakeTransport();
+  await tick(stuck, rt, tr2);
+  stuck.steps.b.startedAt = Date.now() - 61000;
+  await tick(stuck, rt, tr2);
+  expect(stuck.steps.b.status).toBe("blocked");
+  expect(stuck.steps.b.error).toContain("Keychain");
+});
+
+test("a local Keychain hint cannot hold another agent", async () => {
+  const rt = new (class extends FakeRuntime { async waitingOnKeychain() { return true; } })();
+  const run = setup([{ id: "a", agent: "claude", readyTimeoutSeconds: 5 }]), tr = new FakeTransport();
+  await tick(run, rt, tr);
+  run.steps.a.startedAt = Date.now() - 6000;
+  await tick(run, rt, tr);
+  expect(run.steps.a.status).toBe("blocked");
+});

@@ -66,6 +66,7 @@ export interface StepState {
   acceptedAt?: number;
   // Last time the worker was seen waiting on a user prompt; readiness restarts from here.
   promptAt?: number;
+  possibleKeychainSince?: number;
   prefixGroup?: string;
   lifecycle?: "active" | "retained" | "closed";
   baseline?: string;
@@ -212,6 +213,7 @@ export interface SessionRuntime {
   alive?(run: Run, stepId: string): Promise<boolean>;
   // The menu the worker's TUI shows the user (trust, approval, login), if any.
   waitingOnPrompt?(run: Run, stepId: string): Promise<{ id: string; question: string[]; options: string[] } | null>;
+  waitingOnKeychain?(run: Run, stepId: string): Promise<boolean>;
   // A line from the worker's screen that explains why it has not accepted, if one is recognisable.
   diagnose?(run: Run, stepId: string): Promise<string | null>;
   // Hosts and command steps (HostRouter). Absent on a plain local runtime.

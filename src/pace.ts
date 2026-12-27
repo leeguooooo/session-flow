@@ -18,7 +18,7 @@ function wakeStamp(dir: string): number { try { return statSync(wakeFile(dir)).m
 
 // What counts as a change: the state a person would see, not bookkeeping such as promptAt.
 export function fingerprint(run: Run): string {
-  return JSON.stringify([run.status, ...Object.values(run.steps).map(s => [s.status, s.actor, s.error, s.lifecycle, s.host, s.job?.phase, !!s.result])]);
+  return JSON.stringify([run.status, ...Object.values(run.steps).map(s => [s.status, s.actor, s.error, s.lifecycle, s.host, s.job?.phase, s.possibleKeychainSince, !!s.result])]);
 }
 
 export class Pace {

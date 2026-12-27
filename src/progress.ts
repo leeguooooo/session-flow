@@ -59,6 +59,7 @@ export function describe(workflow: Workflow, options: { summary?: boolean } = {}
 // completion from a live process. With a terminal on stdin, a typed number answers the prompt shown.
 export class Progress {
   private status = new Map<string, string>();
+  private keychain = new Map<string, number>();
   private hostWait = new Map<string, number>();
   private prompts = new Map<string, Menu>();
   // The TUI redraws a moment after a key; until then the answered menu is still on screen.
@@ -130,6 +131,11 @@ export class Progress {
           this.hostWait.set(step.id, s.hostWaitSince); this.changedAt = Date.now();
           this.emit({ type: "step", step: step.id, agent: step.agent, status: "pending", detail: s.error ?? "waiting for a host" },
             `${step.id} (${step.agent}): ${s.error ?? "waiting for a host"} (up to ${step.timeoutSeconds}s)`);
+        }
+        if (s.status === "starting" && s.possibleKeychainSince !== undefined && this.keychain.get(step.id) !== s.possibleKeychainSince) {
+          this.keychain.set(step.id, s.possibleKeychainSince);
+          const detail = "Check for a possible macOS Keychain dialog. Do not resend the task.";
+          this.emit({ type: "waiting", step: step.id, agent: step.agent, for: "keychain", detail }, `${step.id}: ${detail}`);
         }
         // Trust/login prompts come before acceptance, tool approvals after it.
         if (["starting", "running"].includes(s.status) && this.mode !== "none" && isNative(step)) {

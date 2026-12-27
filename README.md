@@ -479,3 +479,9 @@ Only when requested, `sflow doctor --launch codex` sends a short model request u
 ### Dismiss completed views
 
 Automatic views exit on success or cancellation. With `SFLOW_VIEW_CLOSE=never`, successful views wait for Enter. Run `sflow close-views` to dismiss those waiting views together. This command works with viewers started on 0.13.3 or later, including approval pages. It leaves manual views, failed steps, active sessions and unanswered questions alone. Older windows cannot be identified safely from a saved process ID. Terminal settings control whether a tab closes when its viewer exits.
+
+### Codex startup on macOS
+
+When a local Codex worker shows an empty `›` input and SecurityAgent is running for the current user, progress, board and view ask you to check for a Keychain dialog. Verify its source. Another application could own it. The readiness window restarts when the signal clears. The overall step deadline still applies. Session Flow sends no keys or duplicate tasks.
+
+To leave out specific MCP servers when launching Codex locally, run `SFLOW_CODEX_DISABLE_MCP=docs,tracker sflow run plan.json`. Use comma-separated server names containing ASCII letters, digits, underscores or hyphens. The setting applies to newly launched Codex processes and the optional `sflow doctor --launch codex` check when run with the same variable. It does not edit Codex configuration, change existing sessions or forward local preferences over SSH.

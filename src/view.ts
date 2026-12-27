@@ -54,6 +54,8 @@ export function glance(run: Run, id: string, seen: { menu: Menu | null; driver: 
     const why = plain(String((s.result as { summary?: unknown } | undefined)?.summary ?? s.error ?? ""), 120);
     return say("trouble", `${word[0]}：${why}`, `${word[1]}: ${why}`, s.status !== "failed" && !s.result ? `sflow resume ${short}` : `sflow retry ${short} ${id}`);
   }
+  if (s.status === "starting" && s.possibleKeychainSince !== undefined && !seen.menu)
+    return say("needs-user", "请检查 macOS 钥匙串弹窗，勿重发", "Check for a macOS Keychain dialog. Do not resend.");
   if (seen.menu) return say("needs-user", "等你确认，直接在这里选", "waiting for you: choose here");
   if (!seen.driver && run.status === "running") return say("no-driver", "流程没人推进，到终端里执行右边的命令", "nothing drives this run; use the command on the right", `sflow resume ${short}`);
   return s.status === "running" ? say("working", `在跑，${spent}`, `working, ${spent}`) : say("working", "正在启动", "starting");

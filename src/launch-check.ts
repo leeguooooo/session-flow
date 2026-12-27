@@ -1,3 +1,4 @@
+import { codexMcpArgs } from "./codex-start";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ export async function checkCodexLaunch(binary = "codex", timeoutMs = 60_000): Pr
   try {
     const result = await new Promise<"ok" | "timeout" | "failed">(resolve => {
       const proc = spawn(binary, ["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-        "--output-last-message", output, "Reply with exactly OK. Do not use tools."],
+        "--output-last-message", output, ...codexMcpArgs(), "Reply with exactly OK. Do not use tools."],
         { cwd, env: cleanEnv(), detached: true, stdio: "ignore" });
       let timedOut = false;
       const timer = setTimeout(() => {

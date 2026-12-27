@@ -191,3 +191,23 @@ tmuxTest("a worker does not inherit the Rex tab sflow was started from", async (
     expect(env).toContain("TMUX="); expect(env).not.toContain("REX_BLOCK");
   } finally { if (oldBlock === undefined) delete process.env.REX_BLOCK; else process.env.REX_BLOCK = oldBlock; await rt.stop(run, "p"); }
 });
+
+import { hasSession } from "../src/tmux-session";
+test("tmux exits during inspection: retry once and preserve persistent errors", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-probe-")); cleanup.push(dir);
+  const bin = join(dir, "tmux");
+  writeFileSync(bin, `#!/bin/sh
+if [ -e "$2" ]; then
+  case "$5" in
+    =live) exit 0;;
+    =gone) echo "no server running" >&2; exit 1;;
+  esac
+fi
+touch "$2"
+echo "server exited unexpectedly" >&2
+exit 1
+`, { mode: 0o755 });
+  expect(await hasSession(bin, join(dir, "one"), "live")).toBe(true);
+  expect(await hasSession(bin, join(dir, "two"), "gone")).toBe(false);
+  await expect(hasSession(bin, join(dir, "three"), "error")).rejects.toThrow("server exited unexpectedly");
+});

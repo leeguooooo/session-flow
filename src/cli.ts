@@ -84,7 +84,9 @@ async function driveWatched(run: ReturnType<typeof loadRun>, mode: ProgressMode,
   const tabs = viewKind === "none" ? undefined : new Tabs(run, viewKind, cli, (r, id) => runtime.alive(r, id), detectLang(), line => { if (mode === "text") console.error(line); });
   tabs?.start();
   const waker = new Waker(run, runtime, transport.binary, line => { if (mode !== "none") console.error(mode === "json" ? JSON.stringify({ type: "warning", detail: line }) : line); });
-  try { await drive(run, runtime, transport, pace, () => waker.look()); } finally { await progress.stop(); await tabs?.stop(); await waker.stop(); }
+  try { await drive(run, runtime, transport, pace, () => waker.look()); }
+  catch (error) { waker.driverStopped(); throw error; }
+  finally { await progress.stop(); await tabs?.stop(); await waker.stop(); }
   if (mode === "text") for (const line of renderReview(await reviewRun(run, runtime))) console.error(line);
   else if (mode === "json") console.error(JSON.stringify({ type: "review", ...await reviewRun(run, runtime) }));
 }

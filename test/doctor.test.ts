@@ -55,3 +55,19 @@ test("command is an executor, never a CLI to version or authenticate", async () 
   expect(checks.some(c => c.level === "fail")).toBe(false);
   expect(existsSync(marker)).toBe(false);
 });
+
+import { checkCodexLaunch } from "../src/launch-check";
+test("opt-in launch checks the reply and discards diagnostics and workspace", async () => {
+  const fake = script("launch-test", `
+    test "$1 $2 $3 $4 $5 $6" = "exec --ephemeral --skip-git-repo-check --sandbox read-only --output-last-message" || exit 1
+    echo "$PWD" > '${dir}/where'
+    echo OK > "$7"
+  `);
+  expect((await checkCodexLaunch(fake)).level).toBe("ok");
+  expect(existsSync((await Bun.file(join(dir, "where")).text()).trim())).toBeFalse();
+  const wrong = script("wrong-reply", 'echo private > "$7"');
+  const result = await checkCodexLaunch(wrong);
+  expect(result.level).toBe("fail");
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect((await checkCodexLaunch(script("slow", "sleep 15"), 100)).detail).toContain("no reply");
+}, 15000);

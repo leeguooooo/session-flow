@@ -30,6 +30,8 @@ import { Pace, nudge } from "./pace";
 import { Progress, describe, type ProgressMode } from "./progress";
 import { reviewRun, renderReview } from "./review";
 import { Waker, wakeAddress } from "./wake";
+import { requestViewCleanup } from "./close-views";
+import { checkCodexLaunch } from "./launch-check";
 import { doctor, renderChecks } from "./doctor";
 import { buildPreset, PRESETS } from "./presets";
 import { maybeNotice, runUpdateCheck, upgrade, UPDATE_CHECK_COMMAND } from "./upgrade";
@@ -114,6 +116,7 @@ sflow start --task "…" [--template name] [--cwd dir] [--write] [--in-place] [-
 sflow template <command>             list/show/create/validate/use/clear-default/remove
 sflow config show|set|clear           inspect or change role/model/parameter defaults
 sflow doctor [workflow.json] [--json] check tmux, ocs, agent CLIs and their sign-in (no model calls)
+sflow doctor --launch codex          send one model request in a temporary directory (may incur charges)
 sflow init <preset> --task "…"       write a workflow for a common shape (review, implement-review,
                                      plan-implement-review, fan-out); run "sflow init" to list them
 sflow validate <workflow.json> [--summary] validate without starting agents; default: full JSON
@@ -146,6 +149,7 @@ sflow result <run-id> <step-id>       read one complete result on demand; --atte
                                      --wake me|<ocs id> on the same three messages that session when a step
                                      needs a decision or stopped, a finished step let others start, or the
                                      run ended; kept for later resumes, --wake none ends it
+sflow close-views                     dismiss completed automatic views kept open by SFLOW_VIEW_CLOSE=never
 sflow view <run-id> <step-id>         watch and use one step, with a status line and its result at the end
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
@@ -173,6 +177,12 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`;
       if (!entries.length) throw new Error("unknown command: " + topic);
       console.log(entries.join("\n"));
     }
+    return;
+  }
+  if (cmd === "close-views") {
+    if (args.length !== 1) throw new Error("close-views takes no arguments");
+    requestViewCleanup();
+    print({ requested: true, scope: "completed automatic views" });
     return;
   }
   if (cmd === "answer" && arg === "--all") { print(await batchAnswer(rest, runtime)); return; }
@@ -221,11 +231,14 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`;
     console.log([`wrote ${out}`, ...describe(workflow), `edit it if needed, then: sflow run ${out}`].join("\n")); return;
   }
   if (cmd === "doctor") {
-    const list = args.slice(1), json = list.includes("--json");
+    const list = args.slice(1), json = list.includes("--json"), launch = takeFlag(list, "--launch");
+    if (launch !== undefined && (launch !== "codex" || list.some(a => a !== "--json")))
+      throw new Error("doctor --launch codex [--json]");
     const files = list.filter(a => a !== "--json");
     if (files.length > 1) throw new Error("doctor [workflow.json] [--json]");
     const workflow = files[0] ? parseWorkflow(JSON.parse(readFileSync(resolve(files[0]), "utf8")), dirname(resolve(files[0]))) : undefined;
     const checks = await doctor({ tmux: runtime.binary, ocs: transport.binary, workflow });
+    if (launch === "codex") checks.push(await checkCodexLaunch());
     if (json) print(checks); else console.log(renderChecks(checks).join("\n"));
     if (checks.some(c => c.level === "fail")) process.exitCode = 1; return;
   }
@@ -457,7 +470,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`;
       try {
         if (!await runtime.exists(run, step)) continue;
         const menu = parseMenu(await runtime.screen(run, step));
-        if (menu) Object.assign(view.steps[step], { prompt: { ...menu, answer: `sflow answer ${run.id} ${step} ${menu.id} <n>` } });
+        if (menu) Object.assign(view.steps[step], { prompt: { ...menu, previewMatching: `sflow answer --all ${menu.id} <n>`, answer: `sflow answer ${run.id} ${step} ${menu.id} <n>` } });
       } catch {}
     }
     print(view); return;

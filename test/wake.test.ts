@@ -90,3 +90,31 @@ test("a driver error tells only a subscribed coordinator how to resume", async (
   await w.stop();
   expect(sent()).toHaveLength(1);
 });
+
+test("two runs wake one coordinator once for matching prompts, without sending keys", async () => {
+  const { run, rt, make, sent, pass } = setup([{ id: "a" }]);
+  const second = createRun(run.workflow); dirs.push(join(second.socket, ".."));
+  second.wake = run.wake;
+  run.steps.a.status = second.steps.a.status = "running";
+  rt.menus.a = { id: "12345678", question: ["Continue?"], options: ["Yes", "No"], selected: 0 };
+  const drivers = [make(), make(second)];
+  await Promise.all(drivers.map(w => w.look()));
+  pass(11_000);
+  await Promise.all(drivers.map(w => w.look()));
+  await Promise.all(drivers.map(w => w.stop()));
+  expect(sent()).toHaveLength(1);
+  for (const r of [run, second]) expect(sent()[0]).toContain(r.id.slice(0, 8));
+  expect(sent()[0]).toContain("answer --all 12345678");
+}, 15000);
+
+import { collectRuns } from "../src/prompt-group";
+test("different coordinators or prompt text never share a batch", async () => {
+  const { run } = setup([{ id: "a" }]);
+  const r = createRun(run.workflow); dirs.push(join(r.socket, ".."));
+  const groups = await Promise.all([
+    collectRuns(run.dir, LEAD, "question", 20),
+    collectRuns(r.dir, "codex-12345678", "question", 20),
+    collectRuns(r.dir, LEAD, "other", 20),
+  ]);
+  expect(groups).toEqual([[run.id], [r.id], [r.id]]);
+});

@@ -214,8 +214,10 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
         s.status = "blocked"; s.error = step.session ? `${step.session} ${s.acceptedAt ? "did not report" : "did not take the step"} within ${step.timeoutSeconds}s; it was left alone and may still report` : "step timed out; worker retained for inspection"; saveRun(run);
       } else if (s.status === "starting" && !step.session && Date.now() - readyFrom > step.readyTimeoutSeconds * 1000) {
         const seen = await runtime.diagnose?.(run, step.id);
+        const keychain = !seen && !s.remote && step.agent === "codex" && process.platform === "darwin" &&
+          Bun.spawnSync(["/usr/bin/pgrep", "-x", "SecurityAgent"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
         s.status = "blocked";
-        s.error = `no acceptance within ${step.readyTimeoutSeconds}s; ${seen ? `the worker screen shows: ${seen}` : "cause unknown (no prompt or error recognised on screen)"}; inspect with sflow logs ${run.id} ${step.id}`;
+        s.error = `no acceptance within ${step.readyTimeoutSeconds}s; ${seen ? `the worker screen shows: ${seen}` : "cause unknown (no prompt or error recognised on screen)"}${keychain ? "; macOS SecurityAgent is active. Check for a Keychain dialog before resuming. Do not resend the task" : ""}; inspect with sflow logs ${run.id} ${step.id}`;
         saveRun(run);
       } else if (!await (runtime.alive?.(run, step.id) ?? runtime.exists(run, step.id)) && !await runtime.exists(run, step.id)) {
         s.status = "uncertain"; s.uncertainty = "worker"; s.error = step.session ? `${step.session} is gone and never reported an end` : "worker exited without an explicit completion report"; saveRun(run);

@@ -147,7 +147,7 @@ async function lineUnless(changed: () => boolean): Promise<string | null | "chan
 // The page of an approval step: what is asked, then one line of input. Only this page and the
 // driver's own terminal take an approval, and only from someone who read the code off the screen.
 async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.ProcessEnv): Promise<void> {
-  const say = (z: string, e: string) => lang === "zh" ? z : e, label = stepLabel(step.id, lang);
+  const say = (z: string, e: string) => lang === "zh" ? z : e, label = env.SFLOW_VIEW_TAB ? tabTitle(loadRun(runId), step.id, lang) : stepLabel(step.id, lang);
   if (inAgent(env)) throw new Error(`${step.id} needs the user's own approval; an agent cannot give it. Ask the user to open the step's tab`);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("an approval is given in a terminal by the user; ask them to open the step's tab");
   let run = loadRun(runId), refused = "", last: string | undefined;
@@ -211,6 +211,14 @@ async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.P
   } finally { rmSync(pidFile(run, key), { force: true }); }
 }
 
+export function tabTitle(run: Run, id: string, lang: Lang): string {
+  return (plain(run.workflow.name, 26) || run.id.slice(0, 8)) + " · " + stepLabel(id, lang);
+}
+export function closeCompletedView(status: string, env: NodeJS.ProcessEnv) {
+  return (env.SFLOW_VIEW_TAB === "tmux" || env.SFLOW_VIEW_TAB === "rex") &&
+    (status === "cancelled" || (status === "done" && env.SFLOW_VIEW_CLOSE !== "never"));
+}
+
 export async function view(runId: string, stepId: string, rt: Sessions, lang: Lang, env = process.env): Promise<void> {
   let run = loadRun(runId);
   const step = run.workflow.steps.find(s => s.id === stepId);
@@ -222,7 +230,7 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
   const host = run.steps[stepId].host;
   if (host && host !== "local") throw new Error(`${stepId} runs on ${host}; use sflow attach ${runId} ${stepId}`);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("view needs a terminal; use sflow logs or sflow status instead");
-  const root = sessionLead(run, step), session = run.steps[root].session, key = viewKey(run, root), label = stepLabel(root, lang);
+  const root = sessionLead(run, step), session = run.steps[root].session, key = viewKey(run, root), label = env.SFLOW_VIEW_TAB ? tabTitle(run, root, lang) : stepLabel(root, lang);
   const tmux = (...args: string[]) => command([rt.binary, "-S", run.socket, ...args]).catch(() => null);
   if (!await rt.exists(run, root) && run.steps[currentStep(run, root)].startedAt === undefined) throw new Error(`${stepId} has not started yet`);
   mkdirSync(join(run.dir, ".views"), { recursive: true, mode: 0o700 }); writeFileSync(pidFile(run, key), String(process.pid), { mode: 0o600 });
@@ -301,6 +309,7 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
       }
       while (busy) await Bun.sleep(20);
       const id = currentStep(run, root), driver = driverLive(run.dir);
+      if (closeCompletedView(run.steps[id].status, env)) return;
       await mark(glance(run, id, { menu: null, driver }, lang));
       console.log(["\x1b[2J\x1b[H" + (await outcomeLines(run, id, lang, driver)).join("\n"), "", lang === "zh" ? "按回车关闭。" : "Press Enter to close."].join("\n"));
       readLine(); return;

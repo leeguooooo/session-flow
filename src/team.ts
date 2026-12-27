@@ -134,7 +134,7 @@ export class TeamTmux {
   }
   async start(team: Team, m: Member, cwd: string, script: string, env: NodeJS.ProcessEnv) {
     const workerEnv = ["OCS_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].flatMap(k => env[k] === undefined ? [] : ["-e", `${k}=${env[k]}`]);
-    await checked([this.binary, "-S", team.socket, "new-session", "-d", "-s", m.session, ...workerEnv, "-x", "140", "-y", "45", "-c", cwd, "/bin/sh", script], { env });
+    await checked([this.binary, "-f", "/dev/null", "-S", team.socket, "new-session", "-d", "-s", m.session, ...workerEnv, "-x", "140", "-y", "45", "-c", cwd, "/bin/sh", script], { env });
   }
   async screen(team: Team, m: Member, lines = 0) {
     return await checked([this.binary, "-S", team.socket, "capture-pane", "-p", "-t", `${m.session}:0.0`, ...(lines ? ["-S", `-${lines}`] : [])]);

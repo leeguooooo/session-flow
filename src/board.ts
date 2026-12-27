@@ -19,7 +19,7 @@ export type BoardState = "working" | "waiting" | "stuck" | "done";
 // user: a prompt on the step's screen; steps: unfinished dependencies; host: a busy machine;
 // slot: the run's own limit of steps at a time.
 // approval: the user's yes; person: the named one who does the step.
-export type WaitingFor = { kind: "approval"; request: string } | { kind: "person"; owner: string; request: string } | { kind: "user"; prompt: Menu } | { kind: "steps"; steps: string[] } | { kind: "host" } | { kind: "slot" };
+export type WaitingFor = { kind: "approval"; request: string } | { kind: "person"; owner: string; request: string } | { kind: "user"; prompt: Menu } | { kind: "steps"; steps: string[] } | { kind: "host" } | { kind: "slot" } | { kind: "keychain" };
 export interface BoardStep { id: string; agent: string; status: string; state: BoardState; attempt?: number; host?: string; since?: number; waitingFor?: WaitingFor; why?: string; next?: string; noApproval?: true }
 export interface BoardRun { id: string; short: string; name: string; cwds: string[]; status: string; driver: boolean; steps: BoardStep[]; next?: string }
 export interface Board { runs: BoardRun[]; older: number; unreadable: string[] }
@@ -58,6 +58,8 @@ async function boardStep(run: Run, step: Step, driver: boolean, look: Look): Pro
       if (prompt) return as("waiting", { ...since, waitingFor: { kind: "user", prompt }, next: `sflow answer ${short} ${step.id} ${prompt.id} <n>` });
       if (!driver && !await look.exists(run, step.id)) return as("stuck", { ...since, why: "its session is gone and nothing drives the run", next: `sflow resume ${short}` });
     } catch { /* tmux did not answer: show what is recorded */ }
+    if (driver && s.status === "starting" && s.possibleKeychainSince !== undefined)
+      return as("waiting", { since: s.possibleKeychainSince, waitingFor: { kind: "keychain" } });
     return as("working", since);
   }
   const why = String((s.result as { summary?: unknown } | undefined)?.summary ?? s.error ?? "");
@@ -87,7 +89,7 @@ function span(ms: number, lang: Lang): string {
   return d ? `${d}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : m ? `${m} min` : "under 1 min";
 }
 type Group = "you" | "stuck" | "working" | "waiting" | "done";
-const groupOf = (s: BoardStep): Group => s.state === "waiting" && ["user", "approval"].includes(s.waitingFor?.kind ?? "") ? "you" : s.state;
+const groupOf = (s: BoardStep): Group => s.state === "waiting" && ["user", "approval", "keychain"].includes(s.waitingFor?.kind ?? "") ? "you" : s.state;
 const TITLE: Record<Group, [string, string]> = { you: ["等你", "waiting for you"], stuck: ["卡住", "stuck"], working: ["在做", "working"], waiting: ["在等", "waiting"], done: ["做完", "done"] };
 const REASON: Record<string, string> = { "its session is gone and nothing drives the run": "会话已经不在，流程也没人推进" };
 
@@ -143,6 +145,7 @@ function detail(s: BoardStep, lang: Lang, now: number): string {
   if (w?.kind === "approval") return zh ? `要你批准：${sentence(plain(w.request, 160), lang)}${waited}，在它的标签页里批` : `your approval: ${sentence(plain(w.request, 160), lang)}${time} so far; decide in its tab`;
   if (w?.kind === "person") return zh ? `等 ${plain(w.owner)}：${sentence(plain(w.request, 160), lang)}${waited}` : `for ${plain(w.owner)}: ${sentence(plain(w.request, 160), lang)}${time} so far`;
   if (w?.kind === "steps") return zh ? `${w.steps.map(x => stepLabel(x, lang)).join("、")}做完才能开始` : `starts after ${w.steps.join(", ")}`;
+  if (w?.kind === "keychain") return zh ? "请检查 macOS 钥匙串授权弹窗，勿重发任务" : "Check for a macOS Keychain dialog. Do not resend the task.";
   if (w?.kind === "host") return zh ? `等机器空出来，${waited}` : `for a free machine, ${time} so far`;
   return zh ? "排队，等前面的步骤让出位置" : "queued until another step makes room";
 }

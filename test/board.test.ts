@@ -71,3 +71,14 @@ test("the board groups matching questions across workflows", async () => {
   expect(renderBoard(board, "en", NOW)).toContain("2 steps are waiting on the same question (p1)");
   expect(renderBoard(board, "zh", NOW)).toContain("2 个步骤在等同一问题（p1）");
 });
+
+test("a possible Keychain wait needs attention without an answer command", async () => {
+  const run = make(home(), "dialog", [{ id: "a" }], { a: { status: "starting", possibleKeychainSince: ago(1) } });
+  const r = await boardRun(run, true, look());
+  expect(r.steps[0].waitingFor).toEqual({ kind: "keychain" });
+  expect(r.steps[0].next).toBeUndefined();
+  const board = { runs: [r], older: 0, unreadable: [] };
+  expect(renderBoard(board, "zh", NOW).join("\n")).toContain("钥匙串");
+  expect(renderBoard(board, "en", NOW).join("\n")).toContain("Keychain");
+  expect((await boardRun(run, false, look())).steps[0].waitingFor).toBeUndefined();
+});

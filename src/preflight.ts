@@ -1,3 +1,4 @@
+import { codexMcpArgs } from "./codex-start";
 import { command } from "./process";
 export interface Tool { name: string; binary: string; versionArgs: string[]; hint: string }
 
@@ -16,6 +17,7 @@ export function requiredTools(tmux: string, ocs: string, agents: Iterable<string
   };
   for (const agent of new Set([...agents].filter(a => !["command", "person", "approval"].includes(a)))) tools.push({ name: agent, binary: agent, versionArgs: ["--version"],
     hint: `a step in this workflow uses ${agent}. Install the ${agent} CLI and sign in once interactively${extra[agent] ?? ""}` });
+  if (tools.some(t => t.name === "codex")) codexMcpArgs();
   return tools;
 }
 

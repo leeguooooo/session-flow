@@ -9,6 +9,7 @@ import { writeWrapper } from "./adopt";
 import { freeze } from "./gitsync";
 import { saveRun } from "./store";
 import { stepWorkspace } from "./context";
+import { codexMcpArgs, emptyCodexPrompt, securityAgentActive } from "./codex-start";
 import { diagnoseScreen, parseMenu, type Menu } from "./prompt";
 import type { Agent, Run, Step, SessionRuntime } from "./types";
 
@@ -70,7 +71,7 @@ export function nativeArgv(agent: Agent, o: NativeOptions): string[] {
   } else {
     argv = ["codex", "--no-alt-screen", "--no-daemon", "--sandbox", "workspace-write",
       "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-      "--ask-for-approval", "on-request", ...dirs];
+      "--ask-for-approval", "on-request", ...codexMcpArgs(), ...dirs];
   }
   if (o.model) argv.push("--model", o.model);
   argv.push("--", o.prompt);
@@ -200,6 +201,10 @@ Report once using ${cliText} report done '<summary>' (or failed/blocked), adding
   }
   async waitingOnPrompt(run: Run, id: string): Promise<Menu | null> {
     try { return parseMenu(await this.screen(run, id)); } catch { return null; }
+  }
+  async waitingOnKeychain(run: Run, id: string) {
+    if (!securityAgentActive()) return false;
+    try { return emptyCodexPrompt(await this.screen(run, id)); } catch { return false; }
   }
   async diagnose(run: Run, id: string) {
     try { return diagnoseScreen(await this.screen(run, id)); } catch { return null; }

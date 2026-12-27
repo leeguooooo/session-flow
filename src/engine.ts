@@ -1,3 +1,4 @@
+import { securityAgentActive } from "./codex-start";
 import { attemptOf, previousRound, sessionLead } from "./attempts";
 import { beginObservation, endObservation } from "./workspace";
 import { saveRun } from "./store";
@@ -80,7 +81,7 @@ export function reconcile(run: Run, rows: Message[]) {
     if (["pending", "dispatching", "cancelled", "skipped"].includes(state.status)) continue;
     if (e.status === "accepted") {
       if (["done", "failed", "blocked"].includes(state.status) && state.result) continue;
-      state.actor = e.actor; state.status = "running"; state.lifecycle = "active"; delete state.error;
+      state.actor = e.actor; state.status = "running"; delete state.possibleKeychainSince; state.lifecycle = "active"; delete state.error;
       state.acceptedAt ??= row.ts && Number.isFinite(Date.parse(row.ts)) ? Date.parse(row.ts) : Date.now();
     } else if (["done", "failed", "blocked"].includes(e.status)) {
       if (!state.actor || !e.result || typeof e.result !== "object" || Array.isArray(e.result)) continue;
@@ -206,16 +207,27 @@ export async function tick(run: Run, runtime: SessionRuntime, transport: Transpo
     if (["starting", "running"].includes(s.status)) {
       // A prompt the user is still answering keeps readiness open, and readiness restarts once
       // it is answered; the step timeout still bounds the whole wait.
-      if (s.status === "starting" && await runtime.waitingOnPrompt?.(run, step.id)) { s.promptAt = Date.now(); saveRun(run); }
+      if (s.status === "starting") {
+        const menu = await runtime.waitingOnPrompt?.(run, step.id);
+        const possible = !menu && !s.remote && !step.session && step.agent === "codex" &&
+          await runtime.waitingOnKeychain?.(run, step.id);
+        if (menu || possible || s.possibleKeychainSince !== undefined) {
+          if (possible) s.possibleKeychainSince ??= Date.now();
+          else delete s.possibleKeychainSince;
+          s.promptAt = Date.now();
+          saveRun(run);
+        }
+      }
       const readyFrom = Math.max(s.startedAt ?? Date.now(), s.promptAt ?? 0);
       // An existing session may first finish other work; its own time counts from its acceptance.
       const from = (step.session ? s.acceptedAt : undefined) ?? s.startedAt ?? Date.now();
       if (Date.now() - from > step.timeoutSeconds * 1000) {
-        s.status = "blocked"; s.error = step.session ? `${step.session} ${s.acceptedAt ? "did not report" : "did not take the step"} within ${step.timeoutSeconds}s; it was left alone and may still report` : "step timed out; worker retained for inspection"; saveRun(run);
+        s.status = "blocked"; s.error = step.session ? `${step.session} ${s.acceptedAt ? "did not report" : "did not take the step"} within ${step.timeoutSeconds}s; it was left alone and may still report` : s.possibleKeychainSince !== undefined
+          ? "step timed out; check for a possible macOS Keychain dialog. Worker retained. Do not resend the task"
+          : "step timed out; worker retained for inspection"; saveRun(run);
       } else if (s.status === "starting" && !step.session && Date.now() - readyFrom > step.readyTimeoutSeconds * 1000) {
         const seen = await runtime.diagnose?.(run, step.id);
-        const keychain = !seen && !s.remote && step.agent === "codex" && process.platform === "darwin" &&
-          Bun.spawnSync(["/usr/bin/pgrep", "-x", "SecurityAgent"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+        const keychain = !seen && !s.remote && step.agent === "codex" && securityAgentActive();
         s.status = "blocked";
         s.error = `no acceptance within ${step.readyTimeoutSeconds}s; ${seen ? `the worker screen shows: ${seen}` : "cause unknown (no prompt or error recognised on screen)"}${keychain ? "; macOS SecurityAgent is active. Check for a Keychain dialog before resuming. Do not resend the task" : ""}; inspect with sflow logs ${run.id} ${step.id}`;
         saveRun(run);

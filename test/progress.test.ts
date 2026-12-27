@@ -106,3 +106,12 @@ test("review separates what a worker claimed from what is left to do", async () 
   expect(text).toContain("Review the actual diff and rerun checks before accepting");
   expect(text).not.toContain(run.steps.plan.token);
 });
+
+test("a possible system authorization wait is announced once without sending keys", async () => {
+  const run = setup(), lines: string[] = [], sent: string[][] = [];
+  const progress = new Progress(run, fakeRuntime({}, sent), "json", l => lines.push(l), false);
+  Object.assign(run.steps.check, { status: "starting", possibleKeychainSince: Date.now() });
+  await progress.poll(); await progress.poll();
+  expect(lines.filter(l => JSON.parse(l).for === "keychain")).toHaveLength(1);
+  expect(sent).toEqual([]);
+});

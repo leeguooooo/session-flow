@@ -1,0 +1,32 @@
+{
+  "server": "sflow",
+  "bin": "sflow",
+  "json_flag": "--json",
+  "tools": [
+    {
+      "name": "sflow_runs",
+      "argv": [
+        "runs",
+        "--limit",
+        "{limit}"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sflow_status",
+      "argv": [
+        "status",
+        "{run_id}"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

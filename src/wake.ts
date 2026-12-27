@@ -92,13 +92,19 @@ export class Waker {
     let kept = lines.length;
     const text = () => [head, ...lines.slice(0, kept).map(l => `- ${l}`), ...(kept < lines.length ? [`- and ${lines.length - kept} more`] : []), tail].join("\n");
     while (kept > 1 && Buffer.byteLength(text()) > MAX_BYTES) kept--;
-    const body = text(), to = this.run.wake, level = news.some(i => i.urgent) ? "--as-decision" : "--as-result";
+    this.send(this.run.wake, text(), news.some(i => i.urgent) ? "--as-decision" : "--as-result");
+  }
+  driverStopped() {
+    if (!this.run.wake || this.run.status !== "running") return;
+    this.send(this.run.wake, `Session Flow driver stopped unexpectedly. Check sflow board ${this.run.id} and resume with: sflow resume ${this.run.id}`, "--as-decision");
+  }
+  private send(to: string, body: string, level: string) {
     // Not awaited: a slow answer from OCS must not hold up the run. In order, and never twice.
     this.sending = this.sending.then(async () => {
       try {
         const r = await command([this.ocs, "dm", to, body, "--as", `sflow-${this.run.id}`, level], { timeoutMs: 60_000 });
-        if (r.code) this.warn(`could not wake ${to}: ${(r.stderr.trim() || r.stdout.trim()).split("\n")[0].slice(0, 200)}; the run goes on, see sflow board`);
-      } catch (e) { this.warn(`could not wake ${to}: ${(e as Error).message}; the run goes on, see sflow board`); }
+        if (r.code) this.warn(`could not wake ${to}: ${(r.stderr.trim() || r.stdout.trim()).split("\n")[0].slice(0, 200)}; see sflow board`);
+      } catch (e) { this.warn(`could not wake ${to}: ${(e as Error).message}; see sflow board`); }
     });
   }
   async stop(): Promise<void> { await this.sending; }

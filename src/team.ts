@@ -1,3 +1,4 @@
+import { hasSession } from "./tmux-session";
 // Teams: long-lived native sessions with roles, coordinated by conversation instead of a
 // workflow. sflow starts, records, shows and stops them; OCS carries identity and messages.
 // There is no completion guarantee here: whether work is done is the lead's judgement.
@@ -127,10 +128,7 @@ function validReady(e: ReadyEvent, token: string) {
 export class TeamTmux {
   constructor(readonly binary = process.env.SFLOW_TMUX_BIN ?? "tmux") {}
   async exists(team: Team, m: Member) {
-    const r = await command([this.binary, "-S", team.socket, "has-session", "-t", `=${m.session}`]);
-    if (r.code === 0) return true;
-    if (r.code === 1 && /no server running|no sessions|can't find session|error connecting|No such file/.test(r.stderr)) return false;
-    throw new Error(`cannot inspect tmux session: ${r.stderr}`);
+    return hasSession(this.binary, team.socket, m.session);
   }
   async start(team: Team, m: Member, cwd: string, script: string, env: NodeJS.ProcessEnv) {
     const workerEnv = ["OCS_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].flatMap(k => env[k] === undefined ? [] : ["-e", `${k}=${env[k]}`]);

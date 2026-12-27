@@ -77,3 +77,16 @@ test("a wrong address is refused before anything starts", async () => {
   const { ocs } = setup([{ id: "a" }]); expect(await wakeAddress("me", ocs)).toBe(LEAD); expect(await wakeAddress(LEAD, ocs)).toBe(LEAD);
   await expect(wakeAddress("claude-00000000", ocs)).rejects.toThrow("no running session"); await expect(wakeAddress("--json", ocs)).rejects.toThrow("OCS id");
 }, 30_000);
+
+test("a driver error tells only a subscribed coordinator how to resume", async () => {
+  const { run, make, sent } = setup([{ id: "a" }]);
+  const w = make();
+  w.driverStopped();
+  await w.stop();
+  expect(sent()).toHaveLength(1);
+  expect(sent()[0]).toContain(`sflow resume ${run.id}`);
+  run.wake = undefined;
+  w.driverStopped();
+  await w.stop();
+  expect(sent()).toHaveLength(1);
+});

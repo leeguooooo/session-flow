@@ -1,3 +1,4 @@
+import { hasSession } from "./tmux-session";
 import { mkdirSync, writeFileSync, existsSync, chmodSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -79,10 +80,7 @@ export function nativeArgv(agent: Agent, o: NativeOptions): string[] {
 export class TmuxRuntime implements SessionRuntime {
   constructor(readonly cli: string[], readonly binary = process.env.SFLOW_TMUX_BIN ?? "tmux") {}
   async exists(run: Run, id: string) {
-    const r = await command([this.binary, "-S", run.socket, "has-session", "-t", `=${run.steps[id].session}`]);
-    if (r.code === 0) return true;
-    if (r.code === 1 && /no server running|no sessions|can't find session|error connecting|No such file/.test(r.stderr)) return false;
-    throw new Error(`cannot inspect tmux session: ${r.stderr}`);
+    return hasSession(this.binary, run.socket, run.steps[id].session);
   }
   async create(run: Run, step: Step) { return this.launch(run, step, false); }
   async continue(run: Run, step: Step) { return this.launch(run, step, true); }

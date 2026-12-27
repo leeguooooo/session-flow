@@ -30,6 +30,7 @@ import { Pace, nudge } from "./pace";
 import { Progress, describe, type ProgressMode } from "./progress";
 import { reviewRun, renderReview } from "./review";
 import { Waker, wakeAddress } from "./wake";
+import { requestViewCleanup } from "./close-views";
 import { checkCodexLaunch } from "./launch-check";
 import { doctor, renderChecks } from "./doctor";
 import { buildPreset, PRESETS } from "./presets";
@@ -148,6 +149,7 @@ sflow result <run-id> <step-id>       read one complete result on demand; --atte
                                      --wake me|<ocs id> on the same three messages that session when a step
                                      needs a decision or stopped, a finished step let others start, or the
                                      run ended; kept for later resumes, --wake none ends it
+sflow close-views                     dismiss completed automatic views kept open by SFLOW_VIEW_CLOSE=never
 sflow view <run-id> <step-id>         watch and use one step, with a status line and its result at the end
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
@@ -175,6 +177,12 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`;
       if (!entries.length) throw new Error("unknown command: " + topic);
       console.log(entries.join("\n"));
     }
+    return;
+  }
+  if (cmd === "close-views") {
+    if (args.length !== 1) throw new Error("close-views takes no arguments");
+    requestViewCleanup();
+    print({ requested: true, scope: "completed automatic views" });
     return;
   }
   if (cmd === "answer" && arg === "--all") { print(await batchAnswer(rest, runtime)); return; }

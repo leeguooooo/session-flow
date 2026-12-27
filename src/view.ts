@@ -1,6 +1,7 @@
 // `sflow view <run> <step>`: a terminal's window onto one step. The agent keeps running in the run's
 // private tmux; this attaches to it, keeps a status line under it, and shows the outcome when the
 // session ends. It only reads the run record: closing it, or losing the terminal, changes nothing.
+import { watchViewCleanup } from "./close-views";
 import { ownSession } from "./adopt";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
@@ -175,6 +176,15 @@ async function approvalPage(runId: string, step: Step, lang: Lang, env: NodeJS.P
         if (last !== undefined) drainInput();
         const ok = s().status === "done";
         await mark(ok ? "done" : "stopped", label);
+        if (closeCompletedView(s().status, env)) return;
+        if (ok && env.SFLOW_VIEW_CLOSE === "never") {
+          const changed = watchViewCleanup(s().status, env);
+          if (changed) {
+            console.log(say("已批准。按回车关闭。", "Approved. Press Enter to close."));
+            await lineUnless(changed);
+            return;
+          }
+        }
         close(ok ? say("已批准，流程接着往下走。", "Approved. The run goes on.") : s().status === "failed" ? say("已拒绝，后面的步骤不会执行。", "Rejected. The steps after it will not run.") : say("这一步已经停止，不需要你批了。", "This step was stopped; no approval is needed."));
         return;
       }
@@ -312,7 +322,10 @@ export async function view(runId: string, stepId: string, rt: Sessions, lang: La
       if (closeCompletedView(run.steps[id].status, env)) return;
       await mark(glance(run, id, { menu: null, driver }, lang));
       console.log(["\x1b[2J\x1b[H" + (await outcomeLines(run, id, lang, driver)).join("\n"), "", lang === "zh" ? "按回车关闭。" : "Press Enter to close."].join("\n"));
-      readLine(); return;
+      const changed = watchViewCleanup(run.steps[id].status, env);
+      if (changed) await lineUnless(changed);
+      else readLine();
+      return;
     }
   } finally { rmSync(pidFile(run, key), { force: true }); }
 }

@@ -474,3 +474,8 @@ Use `sflow answer --all <prompt-id> <n>` to preview matching local prompts. Insp
 ### Optional Codex startup check
 
 Only when requested, `sflow doctor --launch codex` sends a short model request using your Codex configuration. This may incur charges and start configured MCP servers or show a Keychain dialog. It runs in a temporary directory with a read-only sandbox and ephemeral session. The check waits up to 60 seconds for the expected reply and discards the output. A timeout alone cannot identify which service blocked startup. Ordinary `sflow doctor` makes no model request.
+
+
+### Dismiss completed views
+
+Automatic views exit on success or cancellation. With `SFLOW_VIEW_CLOSE=never`, successful views wait for Enter. Run `sflow close-views` to dismiss those waiting views together. This command works with viewers started on 0.13.3 or later, including approval pages. It leaves manual views, failed steps, active sessions and unanswered questions alone. Older windows cannot be identified safely from a saved process ID. Terminal settings control whether a tab closes when its viewer exits.

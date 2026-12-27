@@ -179,7 +179,9 @@ Report once using ${cliText} report done '<summary>' (or failed/blocked), adding
     const workerEnv = ["OCS_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
       .flatMap(key => env[key] === undefined ? [] : ["-e", `${key}=${env[key]}`]);
     launching();
-    await checked([this.binary, "-S", run.socket, "new-session", "-d", "-s", state.session, ...workerEnv,
+    // A private server must use the zero-based window and pane targets
+    // below, independent of the user's base-index and pane-base-index.
+    await checked([this.binary, "-f", "/dev/null", "-S", run.socket, "new-session", "-d", "-s", state.session, ...workerEnv,
       "-x", "140", "-y", "45", "-c", state.cwd!, "/bin/sh", script], { env });
   }
   async stop(run: Run, id: string) {

@@ -156,7 +156,7 @@ test("an approval's tab opens by itself and does not inherit the agent's environ
   writeFileSync(join(bin, "rex"), `#!/bin/sh\nprintf '%s ' "$@" >> '${log}'\necho '{"window_id":"window:1","block_ids":["block:1"]}'\n`); chmodSync(join(bin, "rex"), 0o700);
   const old = process.env.PATH; process.env.PATH = `${bin}:${old}`;
   try { const tabs = new Tabs(run, "rex", ["sflow"], async () => false, "zh", () => {}, { PATH: process.env.PATH, REX_BLOCK: "block:0" }); await tabs.poll(); await tabs.poll(); } finally { process.env.PATH = old; }
-  const calls = readFileSync(log, "utf8"); expect(calls.match(/run /g)?.length).toBe(1); expect(calls).toContain("-u CLAUDECODE"); expect(calls).toContain(`sflow view ${run.id} approve`); expect(calls).toContain("✋ 审批");
+  const calls = readFileSync(log, "utf8"); expect(calls.match(/run /g)?.length).toBe(1); expect(calls).toContain("-u CLAUDECODE"); expect(calls).toContain(`sflow view ${run.id} approve`); expect(calls).toContain("✋ human · 审批");
 });
 tmuxTest("the user approves on the page in a terminal and the run goes on; an agent's shell is refused", async () => {
   const { run: unused, home, project } = setup([{ id: "x" }]); rmSync(unused.dir, { recursive: true, force: true });

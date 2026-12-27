@@ -99,7 +99,7 @@ test("a Rex tab opens unfocused in the session sflow runs in, once, and a failur
   const lines = readFileSync(calls, "utf8").trim().split("\n");
   expect(lines).toHaveLength(2);
   expect(lines[0]).toStartWith("run -s block:1 --autostart=false --focus=false --json --shell=none"); expect(lines[0]).toEndWith(`-- /opt/sflow view ${run.id} plan`);
-  expect(lines[1]).toBe("window rename window:9 -s block:9 --autostart=false -- 计划");
+  expect(lines[1]).toBe("window rename window:9 -s block:9 --autostart=false -- view · 计划");
   expect(warnings).toEqual([]);
   writeFileSync(join(bin, "rex"), "#!/bin/sh\necho 'server gone' >&2; exit 1\n");
   run.steps["review-1"].status = "running"; const failing = make(); await failing.poll(); await failing.poll();
@@ -124,11 +124,11 @@ tmuxTest("a tmux tab shows the agent, its prompt and its result, and closing it 
     await tabs.poll(); expect(warnings).toEqual([]);
     const windows = async () => (await user("list-windows", "-t", "mine", "-F", "#{window_active} #{window_name}")).trim().split("\n");
     const page = () => user("capture-pane", "-p", "-t", "mine:1");
-    expect(await windows()).toEqual(["1 work", "0 计划"]);
+    expect(await windows()).toEqual(["1 work", "0 view · 计划"]);
     await until(async () => { const p = await page(); return p.includes("AGENT-READY") && p.includes("计划 · 第 1 步，共 2 步 · 在跑"); });
     await user("send-keys", "-t", "mine:1", "hello", "Enter");
     await until(async () => (await page()).includes("GOT hello"));
-    await until(async () => (await page()).includes("等你确认") && (await windows())[1] === "0 ✋ 计划");
+    await until(async () => (await page()).includes("等你确认") && (await windows())[1] === "0 ✋ view · 计划");
     // The user renames the window: their name stays.
     await user("rename-window", "-t", "mine:1", "我的名字");
     await user("kill-window", "-t", "mine:1");
@@ -143,3 +143,44 @@ tmuxTest("a tmux tab shows the agent, its prompt and its result, and closing it 
     await until(async () => (await windows()).length === 1);
   } finally { await rt.stop(run, "plan").catch(() => {}); await user("kill-server").catch(() => {}); }
 }, 30_000);
+
+test("auto views exit on success or cancellation but manual and failed views remain", async () => {
+  const { closeCompletedView, tabTitle } = await import("../src/view");
+  const { run } = setup();
+  run.workflow.name = "task#1\x1b\n";
+  expect(tabTitle(run, "plan", "en")).toBe("task＃1 · plan");
+  for (const kind of ["rex", "tmux"]) {
+    const env = { SFLOW_VIEW_TAB: kind };
+    for (const state of ["done", "cancelled"]) expect(closeCompletedView(state, env)).toBe(true);
+    for (const state of ["failed", "blocked", "waiting", "uncertain", "running"]) expect(closeCompletedView(state, env)).toBe(false);
+    expect(closeCompletedView("done", { ...env, SFLOW_VIEW_CLOSE: "never" })).toBe(false);
+  }
+  expect(closeCompletedView("done", {})).toBe(false);
+});
+
+test("subcommand help takes precedence over paths and never launches a run", () => {
+  const invoke = (...args: string[]) => Bun.spawnSync([process.execPath, "src/cli.ts", ...args], { env: { ...process.env, SFLOW_NO_UPDATE_CHECK: "1" } });
+  for (const cmd of ["run", "stop", "answer", "init", "validate", "doctor"]) {
+    const result = invoke(cmd, "--help");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString()).toContain("sflow " + cmd);
+  }
+  expect(invoke("run", "--bogus").stderr.toString()).toContain("unknown option: --bogus");
+});
+
+test("batch answers preview only owned prompts and bind confirmation to choice and attempt", async () => {
+  const { matchingPrompt, previewId } = await import("../src/batch-answer");
+  const { parseMenu } = await import("../src/prompt");
+  const { run } = setup();
+  run.steps.plan.status = "starting";
+  const screen = "Pick a color\n› Blue\n  Green\nEnter to confirm";
+  const runtime = { screen: async () => screen, keys: async () => { throw Error("preview must never send"); } };
+  const id = parseMenu(screen)!.id;
+  const target = (await matchingPrompt(run, "plan", id, runtime))!;
+  expect(target.step).toBe("plan");
+  expect(previewId([target], 1)).not.toBe(previewId([target], 2));
+  expect(previewId([target], 1)).not.toBe(previewId([{ ...target, attempt: 2 }], 1));
+  expect(await matchingPrompt(run, "plan", "00000000", runtime)).toBeUndefined();
+  run.workflow.steps[0].session = "other";
+  expect(await matchingPrompt(run, "plan", id, runtime)).toBeUndefined();
+});

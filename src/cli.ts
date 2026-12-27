@@ -21,6 +21,7 @@ import { runMetrics } from "./metrics";
 import { resolveResult } from "./results";
 import { preflight, requiredTools } from "./preflight";
 import { installSkill } from "./skill";
+import { batchAnswer } from "./batch-answer";
 import { afterAnswer, parseMenu, menuKeys } from "./prompt";
 import { Tabs, resolveView, type ViewKind } from "./tabs";
 import { view } from "./view";
@@ -101,8 +102,9 @@ async function main() {
     console.log(`This is the Session Flow worker command for step ${process.env.SFLOW_STEP_ID}. Run it with "task" to get your assignment, then "report done '<summary>'" once when finished.`);
     return;
   }
-  if (!cmd || cmd === "help" || cmd === "--help") {
-    console.log(`Session Flow ${pkg.version} — native agent sessions, connected by OCS
+  const topic = arg === "--help" || arg === "-h" ? cmd : undefined;
+  if ((topic && topic !== "init") || !cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    const help = `Session Flow ${pkg.version} — native agent sessions, connected by OCS
 
 sflow start --task "…" [--template name] [--cwd dir] [--write] [--in-place] [--dry-run] [--json]
                                      use a reusable template (project/global defaults); --role r=agent,
@@ -113,7 +115,7 @@ sflow doctor [workflow.json] [--json] check tmux, ocs, agent CLIs and their sign
 sflow init <preset> --task "…"       write a workflow for a common shape (review, implement-review,
                                      plan-implement-review, fan-out); run "sflow init" to list them
 sflow validate <workflow.json> [--summary] validate without starting agents; default: full JSON
-sflow run <workflow.json> [--progress text|json|none]
+sflow run <workflow.json> [--progress text|json|none] [--view auto|rex|tmux|none] [--wake me|<ocs id>]
                                      create workers and drive the workflow; progress on stderr,
                                      typed numbers answer a worker's trust/approval prompt
 sflow resume <run-id> [--progress …]  reconcile and continue; never recreate uncertain workers
@@ -146,6 +148,7 @@ sflow view <run-id> <step-id>         watch and use one step, with a status line
 sflow attach <run-id> <step-id>       inspect/interact with one owned native session
 sflow answer <run-id> <step-id> <prompt-id> <n>
                                      choose option n of the prompt status reported
+sflow answer --all <prompt-id> <n>   preview identical local prompts, then confirm from your own terminal
 sflow logs <run-id> <step-id>         capture its terminal output; --attempt n for an archived one
 sflow stop <run-id>                  stop only this run's workers; retain artifacts
 sflow task                          worker: read assignment and report acceptance
@@ -161,8 +164,18 @@ sflow version
 
 Claude/Codex authenticate through their own CLIs. No orcr or Herdr required.
 Native tmux adapter currently supports macOS/Linux. Ctrl-C stops the driver,
-leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
+leaves workers running, and allows resume. Keep run IDs for recovery.`;
+    if (!topic || topic === "help") console.log(help);
+    else {
+      const entries = help.split(/\n(?=sflow )/).filter(line => line.startsWith("sflow " + topic + " ") || line.startsWith("sflow " + topic + "\n"));
+      if (!entries.length) throw new Error("unknown command: " + topic);
+      console.log(entries.join("\n"));
+    }
+    return;
   }
+  if (cmd === "answer" && arg === "--all") { print(await batchAnswer(rest, runtime)); return; }
+  if (arg?.startsWith("-") && topic !== "init" && (RUN_COMMANDS.has(cmd) || ["run", "validate", "init", "skill", "version"].includes(cmd)))
+    throw new Error("unknown option: " + arg);
   if (cmd === "version" || cmd === "--version") { console.log(pkg.version); return; }
   if (cmd === "remote") {
     if (arg === "attach") { await remoteAttach(rest[0], rest[1], cli); return; }
@@ -183,7 +196,7 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
   }
   if (cmd === "init") {
     const list = args.slice(2);
-    if (!arg || arg.startsWith("--")) {
+    if (!arg || arg === "--help" || arg === "-h") {
       console.log(`sflow init <preset> --task "<what to do>" [--cwd <project>] [options]\n\npresets:\n${Object.entries(PRESETS).map(([k, v]) => `  ${k.padEnd(22)} ${v}`).join("\n")}\n\noptions: --in-place (with --write, edits --cwd directly), --reuse-sessions (fix rounds), --write (required for presets that change code), --plan/--implement/--review/--join <agent>, --agents a,b, --rounds n (implement-review-fix, default 2), --test "<command>" (run on the worktree after each write round; reviews read it), --host role=host[,host…] (role: plan, implement, review, test; repeatable), --name <name>, --out <file>, --print, --force`);
       return;
     }
@@ -241,6 +254,8 @@ leaves workers running, and allows resume. Keep run IDs for recovery.`); return;
     const summary = cmd === "validate" && rest.length === 1 && rest[0] === "--summary";
     if (summary) rest.splice(0, 1);
     const mode = cmd === "run" ? progressMode(rest) : "none", viewKind = cmd === "run" ? resolveView(takeFlag(rest, "--view")) : "none", wake = cmd === "run" ? await takeWake(rest) : undefined;
+    const unknown = rest.find(option => option.startsWith("-"));
+    if (unknown) throw new Error("unknown option: " + unknown);
     if (!arg || (cmd === "validate" && arg === "--summary") || rest.length) throw new Error(`${cmd} <workflow.json>${cmd === "run" ? " [--progress text|json|none] [--view auto|rex|tmux|none] [--wake me|<ocs id>]" : " [--summary]"}`);
     const file = resolve(arg), workflow = parseWorkflow(JSON.parse(readFileSync(file, "utf8")), dirname(file));
     if (cmd === "validate") {

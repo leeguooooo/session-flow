@@ -3,10 +3,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sessionLead, viewKey } from "./attempts";
-import { stepLabel, type Lang } from "./lang";
+import { type Lang } from "./lang";
 import { checked } from "./process";
 import { atomicWrite } from "./store";
-import { viewerAlive } from "./view";
+import { tabTitle, viewerAlive } from "./view";
 import { cleanEnv } from "./human";
 import { isNative, type Run } from "./types";
 
@@ -77,9 +77,9 @@ export class Tabs {
       if (!approval && (this.opened[key] || viewerAlive(this.run, key))) continue;
       try {
         if (!approval && !await this.exists(this.run, step.id)) continue;
-        const env: Record<string, string> = { SFLOW_LANG: this.lang };
-        for (const key of ["PATH", "SFLOW_HOME", "SFLOW_TMUX_BIN"]) if (this.env[key]) env[key] = this.env[key]!;
-        const id = await openTab(this.kind, { label: (approval ? "✋ " : "") + stepLabel(root, this.lang), cwd: step.cwd,
+        const env: Record<string, string> = { SFLOW_LANG: this.lang, ...(this.kind === "rex" ? { SFLOW_VIEW_TAB: "rex" } : {}) };
+        for (const key of ["PATH", "SFLOW_HOME", "SFLOW_TMUX_BIN", "SFLOW_VIEW_CLOSE"]) if (this.env[key]) env[key] = this.env[key]!;
+        const id = await openTab(this.kind, { label: (approval ? "✋ " : "") + tabTitle(this.run, root, this.lang), cwd: step.cwd,
           // The tab is the user's even when an agent started the driver, so it must not look like the agent's shell.
           argv: [...(approval ? cleanEnv : []), ...this.cli, "view", this.run.id, root], env }, this.env);
         this.opened[key] = { kind: this.kind, id }; atomicWrite(this.path, { version: 1, tabs: this.opened });

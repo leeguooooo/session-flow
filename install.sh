@@ -24,7 +24,18 @@ curl -fsSL "$base/$archive" -o "$stage/$archive"
 curl -fsSL "$base/$archive.sha256" -o "$stage/$archive.sha256"
 (
   cd "$stage"
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$archive.sha256"; else shasum -a 256 -c "$archive.sha256"; fi
+  # Check the downloaded archive itself, never a path selected by the sidecar.
+  expected=$(awk -v name="$archive" '
+    NR != 1 || NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || ($2 != name && $2 != "*" name) {exit 1}
+    {print tolower($1)}
+    END {if (NR != 1) exit 1}
+  ' "$archive.sha256") || { echo "invalid SHA-256 record for $archive" >&2; exit 1; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    result=$(sha256sum "$archive")
+  else
+    result=$(shasum -a 256 "$archive")
+  fi
+  [ "${result%% *}" = "$expected" ] || { echo "SHA-256 mismatch for $archive" >&2; exit 1; }
   tar -xzf "$archive"
 )
 destination="${SFLOW_INSTALL_DIR:-$HOME/.local/bin}"
